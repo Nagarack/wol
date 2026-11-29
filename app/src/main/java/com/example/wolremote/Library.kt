@@ -122,6 +122,7 @@ object Subs {
     // Après un téléchargement : cherche les sous-titres français des derniers ajouts qui n'en ont pas
     fun autoRecent(st: Settings) {
         if (st.get("kAutoSubs") == "0" || st.get("kJellyfin").isEmpty()) return
+        if (st.get("kBazarr").trim().isNotEmpty()) return   // Bazarr est prioritaire : il cherche déjà les sous-titres de chaque nouveau titre
         try {
             val r = Jellyfin.get(st, "/Items?IncludeItemTypes=Movie,Episode&Recursive=true&Fields=MediaStreams&SortBy=DateCreated&SortOrder=Descending&Limit=8", 20000)
             if (!r.ok) return
@@ -216,10 +217,10 @@ object LibraryUi {
                 val miss = Subs.missing(st)
                 a.runOnUiThread {
                     if (miss.isEmpty()) { info.text = "Tout a des sous-titres français."; return@runOnUiThread }
-                    info.text = miss.size.toString() + " sans sous-titres français."
+                    info.text = miss.size.toString() + " sans sous-titres français." + (if (st.get("kBazarr").trim().isNotEmpty()) "\nBazarr s'en charge en priorité ; Jellyfin ne sert que de secours." else "")
                     val log = a.tv("", 13f, Pal.MUTED)
                     if (st.get("kBazarr").trim().isNotEmpty()) {
-                        val bz = a.btn2("Lancer Bazarr sur toute la bibliothèque", Pal.PURPLE, 44) {}
+                        val bz = a.btn("Bazarr : chercher tous les sous-titres manquants", Pal.PURPLE, 48) {}
                         val bzMsg = a.tv("", 12f, Pal.MUTED)
                         bz.setOnClickListener {
                             bz.isEnabled = false; bzMsg.text = "Envoi à Bazarr…"
@@ -234,7 +235,7 @@ object LibraryUi {
                         }
                         body.addView(bz); body.addView(bzMsg)
                     }
-                    val go = a.btn("Chercher les sous-titres (20 premiers)", Pal.BLUE, 48) { }
+                    val go = a.btn((if (st.get("kBazarr").trim().isNotEmpty()) "Secours Jellyfin : chercher les 20 premiers" else "Chercher les sous-titres (20 premiers)"), Pal.BLUE, 48) { }
                     go.setOnClickListener {
                         go.isEnabled = false
                         thread {
@@ -258,7 +259,7 @@ object LibraryUi {
                         val c = a.card()
                         c.addView(a.tv(m.name, 14f, Pal.FG))
                         val res = a.tv("", 12f, Pal.MUTED)
-                        val b = a.btn2("Chercher en français", Pal.BLUE, 38) {}
+                        val b = a.btn2(if (st.get("kBazarr").trim().isNotEmpty()) "Secours Jellyfin : chercher ce titre" else "Chercher en français", Pal.BLUE, 38) {}
                         b.setOnClickListener {
                             b.isEnabled = false; res.text = "Recherche…"; res.setTextColor(Pal.MUTED)
                             thread {
