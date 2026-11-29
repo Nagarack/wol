@@ -218,6 +218,22 @@ object LibraryUi {
                     if (miss.isEmpty()) { info.text = "Tout a des sous-titres français."; return@runOnUiThread }
                     info.text = miss.size.toString() + " sans sous-titres français."
                     val log = a.tv("", 13f, Pal.MUTED)
+                    if (st.get("kBazarr").trim().isNotEmpty()) {
+                        val bz = a.btn2("Lancer Bazarr sur toute la bibliothèque", Pal.PURPLE, 44) {}
+                        val bzMsg = a.tv("", 12f, Pal.MUTED)
+                        bz.setOnClickListener {
+                            bz.isEnabled = false; bzMsg.text = "Envoi à Bazarr…"
+                            thread {
+                                val out = ArrayList<String>()
+                                for ((id, nom) in listOf("wanted_search_missing_subtitles_movies" to "films", "wanted_search_missing_subtitles_series" to "séries")) {
+                                    val rr = try { Net.call("POST", st.base(6767) + "/api/system/tasks?taskid=$id", st.get("kBazarr").trim(), "", 20000, mapOf("X-API-KEY" to st.get("kBazarr").trim())) } catch (e: Exception) { null }
+                                    out.add(if (rr != null && rr.ok) "$nom : lancé" else "$nom : échec" + (if (rr != null) " (HTTP " + rr.code + ")" else " (injoignable)"))
+                                }
+                                a.runOnUiThread { bz.isEnabled = true; bzMsg.text = out.joinToString(" · ") + "\nSuis l'avancement dans Bazarr (Système, Tâches)." }
+                            }
+                        }
+                        body.addView(bz); body.addView(bzMsg)
+                    }
                     val go = a.btn("Chercher les sous-titres (20 premiers)", Pal.BLUE, 48) { }
                     go.setOnClickListener {
                         go.isEnabled = false

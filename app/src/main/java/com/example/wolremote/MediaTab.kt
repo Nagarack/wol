@@ -58,6 +58,7 @@ class MediaTab(private val a: Activity, private val st: Settings) {
         links.addView(link("Prowlarr", 9696, Pal.GRAY))
         links.addView(link("Radarr", 7878, Pal.AMBER))
         links.addView(link("Sonarr", 8989, Pal.BLUE))
+        links.addView(link("Bazarr", 6767, Pal.PURPLE))
         links.addView(link("qBittorrent", st.qbPort(), Pal.GREEN))
     }
 
