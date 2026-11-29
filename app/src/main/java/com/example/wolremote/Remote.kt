@@ -123,8 +123,35 @@ object RemoteUi {
         body.addView(list)
         var alive = true
         updaters.clear()
-        if (st.get("kTvIp").trim().isNotEmpty()) body.addView(tvPanel(a, st) { alive }, 1)
-        else body.addView(a.card().also { it.addView(a.tv("Télé Samsung", 17f, Pal.FG).also { t -> t.typeface = android.graphics.Typeface.DEFAULT_BOLD }); it.addView(a.tv("Renseigne l'adresse IP de la télé dans Réglages → Télévision Samsung pour avoir ici l'allumage, le volume et les flèches.", 13f, Pal.MUTED).also { t -> t.setPadding(0, a.dp(6), 0, 0) }) }, 1)
+        val tvView: android.view.View = if (st.get("kTvIp").trim().isNotEmpty()) tvPanel(a, st) { alive }
+            else a.card().also { it.addView(a.tv("Télé Samsung", 17f, Pal.FG).also { t -> t.typeface = android.graphics.Typeface.DEFAULT_BOLD }); it.addView(a.tv("Renseigne l'adresse IP de la télé dans Réglages → Télévision Samsung pour avoir ici l'allumage, le volume et les flèches.", 13f, Pal.MUTED).also { t -> t.setPadding(0, a.dp(6), 0, 0) }) }
+        body.addView(tvView, 1)
+        // Une seule télécommande à la fois : onglets Télé / appareils Jellyfin
+        val tabs = FlowRow(a, a.dp(8), a.dp(8))
+        tabs.setPadding(0, 0, 0, a.dp(6))
+        body.addView(tabs, 0)
+        var sel = ""
+        var curS: List<Remote.Sess> = emptyList()
+        fun isWeb(x: Remote.Sess) = x.name.lowercase().let { n -> listOf("chrome", "firefox", "edge", "safari", "opera", "brave").any { n.contains(it) } }
+        fun apply() {
+            tvView.visibility = if (sel == "tv") android.view.View.VISIBLE else android.view.View.GONE
+            for (k in 0 until list.childCount) { val c = list.getChildAt(k); c.visibility = if (c.tag == sel) android.view.View.VISIBLE else android.view.View.GONE }
+        }
+        fun tab(label: String, key: String, onSel: () -> Unit): android.widget.TextView {
+            val on = sel == key
+            val t = a.tv(label, 14f, if (on) android.graphics.Color.WHITE else Pal.MUTED)
+            t.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8))
+            t.background = a.rounded(if (on) Pal.BLUE else Pal.CARD, 20, if (on) Pal.BLUE else Pal.BORDER)
+            t.setOnClickListener { sel = key; onSel() }
+            return t
+        }
+        fun renderTabs() {
+            tabs.removeAllViews()
+            tabs.addView(tab("Télé", "tv") { renderTabs(); apply() })
+            val vis = curS.filter { !(isWeb(it) && it.title.isEmpty()) }
+            if (vis.isEmpty()) tabs.addView(tab("Jellyfin", "ph") { renderTabs(); apply() })
+            for (x in vis) tabs.addView(tab((if (x.title.isNotEmpty() && !x.paused) "▶ " else "") + (if (isWeb(x)) "Navigateur · " else "") + x.name, x.id) { renderTabs(); apply() })
+        }
         a.bigDialog("Télécommande", body, "Fermer", false) { alive = false }
         thread {
             var sig = ""
@@ -133,23 +160,31 @@ object RemoteUi {
                     val s = Remote.sessions(st)
                     val ns = s.joinToString("|") { it.id + it.title + it.paused + it.audio + it.sub + it.muted }
                     a.runOnUiThread {
-                        info.text = if (s.isEmpty()) "Aucun appareil pilotable." + (if (Remote.skipped.isNotEmpty()) "\nJellyfin voit, sans pouvoir les piloter : " + Remote.skipped.joinToString(", ") + ".\n\nLa télé est probablement en veille ou l'appli est fermée : allume la télé, ouvre Jellyfin et reste sur son écran d'accueil, puis ouvre à nouveau la télécommande." else "\nJellyfin ne voit aucune session récente : ouvre l'appli Jellyfin sur la télévision, connectée à ton compte, sur l'écran d'accueil.") else "Appareils connectés"
+                        info.visibility = if (s.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+                        info.text = if (s.isEmpty()) "Aucun appareil Jellyfin pilotable." + (if (Remote.skipped.isNotEmpty()) "\nJellyfin voit, sans pouvoir les piloter : " + Remote.skipped.joinToString(", ") + ".\nLa télé est probablement en veille ou l'appli est fermée : ouvre Jellyfin sur la télé, écran d'accueil." else "\nOuvre l'appli Jellyfin sur la télévision, connectée à ton compte, sur l'écran d'accueil.") else ""
                         if (ns != sig) {
                             sig = ns
+                            curS = s
                             list.removeAllViews()
                             updaters.clear()
                             if (s.isEmpty()) {
                                 val ph = a.card()
+                                ph.tag = "ph"
                                 ph.addView(a.tv("Jellyfin", 17f, Pal.FG).also { it.typeface = android.graphics.Typeface.DEFAULT_BOLD })
                                 ph.addView(a.tv("Aucune session : ouvre Jellyfin sur la télé (écran d'accueil). Les touches Accueil, flèches, lecture et volume apparaîtront ici dès qu'elle est détectée.", 13f, Pal.MUTED).also { it.setPadding(0, a.dp(6), 0, 0) })
                                 list.addView(ph)
                             }
-                            for (x in s) list.addView(card(a, st, x))
+                            for (x in s) list.addView(card(a, st, x).also { it.tag = x.id })
+                            val ids = s.map { it.id } + listOf("tv", "ph")
+                            if (sel.isEmpty() || !ids.contains(sel) || (sel == "ph" && s.isNotEmpty())) {
+                                sel = s.firstOrNull { it.title.isNotEmpty() && !it.paused && !isWeb(it) }?.id ?: s.firstOrNull { !isWeb(it) && it.title.isNotEmpty() }?.id ?: "tv"
+                            }
+                            renderTabs(); apply()
                         }
                         for (x in s) updaters[x.id]?.invoke(x)
                     }
                 } catch (e: Exception) {
-                    a.runOnUiThread { info.text = "Jellyfin injoignable : " + e.message }
+                    a.runOnUiThread { info.visibility = android.view.View.VISIBLE; info.text = "Jellyfin injoignable : " + e.message }
                 }
                 Thread.sleep(2000)
             }

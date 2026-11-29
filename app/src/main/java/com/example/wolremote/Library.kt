@@ -234,10 +234,29 @@ object LibraryUi {
                     }
                     body.addView(go)
                     body.addView(log)
+                    val guide = a.tv("Aucun fournisseur de sous-titres dans Jellyfin. Pour en ajouter un :\n1. Jellyfin → Tableau de bord → Plugins → Catalogue.\n2. Installe « Open Subtitles », puis redémarre Jellyfin.\n3. Tableau de bord → Plugins → Open Subtitles : saisis ton compte opensubtitles.com (gratuit).\n4. Reviens ici et relance la recherche.", 13f, Pal.AMBER)
+                    guide.setPadding(0, a.dp(8), 0, a.dp(4))
+                    guide.visibility = android.view.View.GONE
+                    body.addView(guide)
                     for (m in miss.take(100)) {
-                        val t = a.tv(m.name, 13f, Pal.FG)
-                        t.setPadding(0, a.dp(4), 0, a.dp(4))
-                        body.addView(t)
+                        val c = a.card()
+                        c.addView(a.tv(m.name, 14f, Pal.FG))
+                        val res = a.tv("", 12f, Pal.MUTED)
+                        val b = a.btn2("Chercher en français", Pal.BLUE, 38) {}
+                        b.setOnClickListener {
+                            b.isEnabled = false; res.text = "Recherche…"; res.setTextColor(Pal.MUTED)
+                            thread {
+                                val err = try { Subs.fetch(st, m.id) } catch (x: Exception) { x.message ?: "erreur" }
+                                a.runOnUiThread {
+                                    b.isEnabled = err != null
+                                    res.text = if (err == null) "Sous-titre ajouté ✓" else err
+                                    res.setTextColor(if (err == null) Pal.GREEN else Pal.RED)
+                                    if (err != null && err.contains("fournisseur")) guide.visibility = android.view.View.VISIBLE
+                                }
+                            }
+                        }
+                        c.addView(b); c.addView(res)
+                        body.addView(c)
                     }
                 }
             } catch (x: Exception) {
