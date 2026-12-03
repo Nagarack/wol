@@ -375,6 +375,12 @@ class SearchTab(private val a: Activity, private val st: Settings) {
         }
     }
 
+    // Saison complète : « S01 », « Saison 1 », « Complete », « Intégrale »… mais pas un épisode seul (S01E05)
+    private var packOnly = st.get("sPack") == "1"
+    private val packRx = Regex("\\bs\\d{1,2}\\b(?!\\s*e\\d)|saisons?\\s*\\d|seasons?\\s*\\d|complete|compl[èe]te|int[ée]grale|\\bpack\\b|batch", RegexOption.IGNORE_CASE)
+    private val epRx = Regex("s\\d{1,2}\\s*e\\d{1,3}|\\b\\d{1,2}x\\d{2}\\b|\\bE\\d{2,3}\\b|episode|épisode", RegexOption.IGNORE_CASE)
+    private fun isPack(r: Rel) = packRx.containsMatchIn(r.title) && !epRx.containsMatchIn(r.title)
+
     private fun videoOnly(): Boolean = st.get("videoOnly") != "0"
 
     private fun render() {
@@ -398,6 +404,16 @@ class SearchTab(private val a: Activity, private val st: Settings) {
             val lp = LinearLayout.LayoutParams(WRAP, WRAP); lp.rightMargin = a.dp(8)
             chips.addView(t, lp)
         }
+        val pk = a.tv("Saison complète", 14f, if (packOnly) Color.WHITE else Pal.MUTED)
+        pk.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8))
+        pk.background = a.rounded(if (packOnly) Pal.PURPLE else Pal.CARD, 20, if (packOnly) Pal.PURPLE else Pal.BORDER)
+        pk.setOnClickListener {
+            packOnly = !packOnly; st.put("sPack", if (packOnly) "1" else "0")
+            if (packOnly && (kind.isEmpty() || kind == "movie")) { kind = "tv"; st.put("sKind", "tv"); if (lastQuery.isNotEmpty()) { search(); return@setOnClickListener } }
+            render()
+        }
+        val plp = LinearLayout.LayoutParams(WRAP, WRAP); plp.rightMargin = a.dp(8)
+        chips.addView(pk, plp)
         val fc = a.tv(if (nf > 0) "Filtres ($nf)" else "Filtres", 14f, if (nf > 0) Color.WHITE else Pal.FG)
         fc.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8))
         fc.background = a.rounded(if (nf > 0) Pal.GRAY else Pal.CARD, 20, if (nf > 0) Pal.GRAY else Pal.BORDER)
@@ -407,6 +423,7 @@ class SearchTab(private val a: Activity, private val st: Settings) {
         chips.addView(fc, flp)
         val shown = vis.filter { filter.isEmpty() || it.indexer == filter }
             .filter { kindOk(it) }
+            .filter { !packOnly || isPack(it) }
             .filter { fQ.isEmpty() || it.quality() == fQ }
             .filter { fL.isEmpty() || (fL == "vf" && (it.lang() == "VF" || it.lang() == "MULTI")) || (fL == "vostfr" && it.lang() == "VOSTFR") }
             .filter { fS == 0 || it.size <= fS * 1000000000L }
