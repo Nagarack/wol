@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var media: MediaTab
     private lateinit var settingsTab: SettingsTab
     private lateinit var searchTab: SearchTab
+    private lateinit var listTab: ListTab
     private lateinit var views: List<View>
     private lateinit var navs: List<TextView>
     private var current = -1
@@ -76,8 +77,9 @@ class MainActivity : Activity() {
         qb = QbTab(this, st, qbc)
         media = MediaTab(this, st)
         settingsTab = SettingsTab(this, st)
+        listTab = ListTab(this, st)
         val settings = settingsTab
-        views = listOf(buildPcTab(), search.view, queue.view, qb.view, media.view, settings.view)
+        views = listOf(buildPcTab(), search.view, queue.view, qb.view, media.view, listTab.view, settings.view)
 
         val frame = FrameLayout(this)
         for (v in views) frame.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -86,8 +88,8 @@ class MainActivity : Activity() {
         nav.orientation = LinearLayout.HORIZONTAL
         nav.setBackgroundColor(Pal.CARD)
         nav.setPadding(dp(6), dp(6), dp(6), dp(6))
-        val icons = listOf(R.drawable.ic_pc, R.drawable.ic_search, R.drawable.ic_download, R.drawable.ic_swap, R.drawable.ic_play, R.drawable.ic_settings)
-        val names = listOf("PC", "Chercher", "En cours", "qBit", "Média", "Réglages")
+        val icons = listOf(R.drawable.ic_pc, R.drawable.ic_search, R.drawable.ic_download, R.drawable.ic_swap, R.drawable.ic_play, R.drawable.ic_list, R.drawable.ic_settings)
+        val names = listOf("PC", "Chercher", "En cours", "qBit", "Média", "Listes", "Réglages")
         val list = ArrayList<TextView>()
         for (i in icons.indices) {
             val t = tv(names[i], 11f, Pal.MUTED)
@@ -162,7 +164,7 @@ class MainActivity : Activity() {
 
     private fun show(i: Int) {
         hideKeyboard()
-        if (current == 5 && i != 5) settingsTab.persist()
+        if (current == 6 && i != 6) settingsTab.persist()
         val changed = i != current
         current = i
         for ((k, v) in views.withIndex()) v.visibility = if (k == i) View.VISIBLE else View.GONE
@@ -186,6 +188,7 @@ class MainActivity : Activity() {
         if (i == 2) queue.refresh()
         if (i == 3) qb.refresh()
         if (i == 4) media.refresh()
+        if (i == 5) listTab.refresh()
     }
 
     // ---------- Onglet PC (Wake-on-LAN inchangé + Chroniques) ----------

@@ -22,7 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 14
+VERSION = 15
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -344,6 +344,25 @@ def seen_load():
 def seen_save(s):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(s), f)
+
+
+LIST_FILE = os.path.expanduser("~/wol_list.json")
+
+
+def list_load():
+    try:
+        with open(LIST_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def list_save(items):
+    tmp = LIST_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items, f, ensure_ascii=False)
+    os.replace(tmp, LIST_FILE)
 
 
 def tv_close_app(ip):
@@ -894,6 +913,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"version": None})
         if self.path == "/seen":
             return self._json(200, {"items": sorted(seen_load())})
+        if self.path == "/list":
+            return self._json(200, {"items": list_load()})
         if self.path == "/vacation":
             return self._json(200, {"on": vacation})
         if self.path == "/docker/status":
@@ -949,6 +970,12 @@ class WebHandler(BaseHTTPRequestHandler):
                         "invalid": "Fichier téléchargé invalide, rien n'a changé",
                         "error": "Le PC n'a pas pu télécharger la mise à jour"}
                 return self._json(200, {"message": msgs.get(res.get("result"), "OK")})
+            if self.path == "/list":
+                items = data.get("items")
+                if not isinstance(items, list) or len(items) > 5000:
+                    return self._json(400, {"message": "Liste invalide"})
+                list_save(items)
+                return self._json(200, {"ok": True, "count": len(items)})
             if self.path == "/seen":
                 k = str(data.get("key", ""))[:40]
                 if not k:
