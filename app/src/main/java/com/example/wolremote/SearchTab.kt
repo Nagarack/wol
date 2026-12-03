@@ -390,7 +390,8 @@ class SearchTab(private val a: Activity, private val st: Settings) {
         val vo = videoOnly()
         val strict = st.get("sStrict") != "0" && lastQuery.isNotEmpty()
         val toks = lastQuery.split(Regex("\\s+")).map { norm(it) }.filter { it.length >= 2 || it.all { c -> c.isDigit() } }.filter { it.isNotEmpty() }
-        val vis0 = all.filter { !vo || it.isVideo() }
+        val noDisc = st.get("noDisc") != "0"
+        val vis0 = all.filter { (!vo || it.isVideo()) && (!noDisc || !it.isDisc()) }
         val vis = if (strict && toks.isNotEmpty()) vis0.filter { r -> val n = norm(r.title); toks.all { n.contains(it) } } else vis0
         val offTopic = vis0.size - vis.size
         val hidden = all.size - vis0.size
@@ -473,6 +474,7 @@ class SearchTab(private val a: Activity, private val st: Settings) {
             val names = all.map { it.indexer }.distinct().sorted()
             group("Indexeur", listOf("Tous" to "") + names.map { it to it }, filter) { filter = it }
             group("Contenu", listOf("Vidéo seulement" to "1", "Tout (jeux, musique…)" to "0"), if (videoOnly()) "1" else "0") { st.put("videoOnly", it) }
+            group("Images disque (ISO, Blu-ray complet)", listOf("Masquer" to "1", "Afficher" to "0"), if (st.get("noDisc") != "0") "1" else "0") { st.put("noDisc", it) }
             group("Correspondance", listOf("Titre exact" to "1", "Large" to "0"), if (st.get("sStrict") != "0") "1" else "0") { st.put("sStrict", it) }
             group("Qualité", listOf("Toutes" to "", "4K" to "4K", "1080p" to "1080p", "720p" to "720p", "SD" to "SD"), fQ) { fQ = it; st.put("sQ", it) }
             group("Langue", listOf("Toutes" to "", "VF / Multi" to "vf", "VOSTFR" to "vostfr"), fL) { fL = it; st.put("sL", it) }
@@ -505,6 +507,7 @@ class SearchTab(private val a: Activity, private val st: Settings) {
         fun tag(txt: String, colr: Int) { bl.addView(a.badge(txt, colr)) }
         tag(String.format(Locale.FRANCE, "%.2f Go", r.size / 1000000000.0), Pal.MUTED)
         tag(r.seeders.toString() + " seeders", if (r.seeders >= 20) Pal.GREEN else if (r.seeders >= 5) Pal.MUTED else Pal.RED)
+        if (r.isDisc()) tag("Image disque (ISO)", Pal.RED)
         if (r.quality().isNotEmpty()) tag(r.quality(), Pal.BLUE)
         if (r.lang().isNotEmpty()) tag(r.lang(), if (r.lang() == "VOSTFR") Pal.MUTED else Pal.GREEN)
         c.addView(bl)

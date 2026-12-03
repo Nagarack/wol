@@ -159,6 +159,9 @@ class Rel(
         }
     }
 
+    // Image de disque (ISO, DVD/Blu-ray complet) : pas un fichier vidéo lisible, Radarr/Sonarr ne l'importent pas
+    fun isDisc(): Boolean = Regex("\\.iso\\b|[\\s._\\-\\[(]iso[\\s._\\-\\])]|bdiso|dvd-?[59]\\b|dvd-?r\\b|bdmv|video_ts|\\bbd-?(25|50|66|100)\\b|(complete|full)[\\s._-]*(uhd[\\s._-]*)?blu-?ray|blu-?ray[\\s._-]*(disc|disk)|\\bbr-?disk\\b|\\bm2ts\\b", RegexOption.IGNORE_CASE).containsMatchIn(title)
+
     // Vrai pour films, séries, animés (et documentaires). Faux pour jeux, musique, logiciels, livres, adulte…
     fun isVideo(): Boolean {
         if (cats.isEmpty()) return true   // catégorie inconnue : on garde
