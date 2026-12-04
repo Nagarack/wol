@@ -22,6 +22,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
     private var items = JSONArray()
     private var filter = 0 // 0 tous, 1 à faire, 2 fait
     private var catFilter = ""
+    private var recap = false
     private var busy = false
 
     init {
@@ -98,11 +99,15 @@ class ListTab(private val a: Activity, private val st: Settings) {
         summary.addView(a.tv("Total ${eur(total)}  ·  Fait ${eur(done)}  ·  Reste ${eur(total - done)}", 13f, Pal.MUTED))
 
         chips.removeAllViews()
-        val fl = listOf("Tous", "À faire", "Fait")
-        for ((i, n) in fl.withIndex()) chips.addView(chip(n, filter == i) { filter = i; render() })
-        for (c in cats()) chips.addView(chip(c, catFilter == c) { catFilter = if (catFilter == c) "" else c; render() })
+        chips.addView(chip("Récap", recap) { recap = !recap; render() })
+        if (!recap) {
+            val fl = listOf("Tous", "À faire", "Fait")
+            for ((i, n) in fl.withIndex()) chips.addView(chip(n, filter == i) { filter = i; render() })
+            for (c in cats()) chips.addView(chip(c, catFilter == c) { catFilter = if (catFilter == c) "" else c; render() })
+        }
 
         body.removeAllViews()
+        if (recap) { renderRecap(); return }
         if (items.length() == 0) {
             body.addView(a.tv("Aucun élément. Appuie sur « Ajouter un élément ».", 14f, Pal.MUTED).also { it.setPadding(0, a.dp(16), 0, 0) })
             return
@@ -125,6 +130,29 @@ class ListTab(private val a: Activity, private val st: Settings) {
             for (i in idx) body.addView(row(i))
         }
         if (groups.isEmpty()) body.addView(a.tv("Rien à afficher avec ce filtre.", 14f, Pal.MUTED).also { it.setPadding(0, a.dp(16), 0, 0) })
+    }
+
+    // Avancement et montants par catégorie ; un appui ouvre la liste de la catégorie
+    private fun renderRecap() {
+        val names = ArrayList<String>(cats())
+        if ((0 until items.length()).any { items.getJSONObject(it).str("cat").isBlank() }) names.add("")
+        if (names.isEmpty()) { body.addView(a.tv("Rien à résumer pour l'instant.", 14f, Pal.MUTED)); return }
+        for (c in names) {
+            var n = 0; var d = 0; var tot = 0.0; var fait = 0.0
+            for (i in 0 until items.length()) {
+                val o = items.getJSONObject(i)
+                if (o.str("cat").trim() != c) continue
+                n++; val p = o.optDouble("price", 0.0); tot += p
+                if (o.optBoolean("done")) { d++; fait += p }
+            }
+            val cd = a.card()
+            cd.addView(a.tv(c.ifEmpty { "Sans catégorie" }, 16f).also { it.typeface = Typeface.DEFAULT_BOLD })
+            cd.addView(a.tv("$d / $n fait  ·  Total ${eur(tot)}", 13f, Pal.MUTED))
+            cd.addView(a.tv("Fait ${eur(fait)}  ·  Reste ${eur(tot - fait)}", 13f, Pal.MUTED))
+            cd.addView(a.progress(if (n == 0) 0 else d * 100 / n), LinearLayout.LayoutParams(MATCH, WRAP).also { it.topMargin = a.dp(8) })
+            cd.setOnClickListener { recap = false; catFilter = c; filter = 0; render() }
+            body.addView(cd, LinearLayout.LayoutParams(MATCH, WRAP).also { it.topMargin = a.dp(8) })
+        }
     }
 
     private fun chip(t: String, on: Boolean, f: () -> Unit): TextView {

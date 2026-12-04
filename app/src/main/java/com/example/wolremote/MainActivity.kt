@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
+import android.widget.Toast
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -120,6 +121,28 @@ class MainActivity : Activity() {
         setContentView(root)
         show(0)
         if (savedInstanceState == null) handleIntent(intent)
+        if (savedInstanceState == null) checkAutoAdd()
+    }
+
+    // Des listes Radarr/Sonarr qui ajoutent et téléchargent seules (synchro toutes les ~6 h) : on prévient dès l'ouverture
+    private fun checkAutoAdd() {
+        thread {
+            val auto = try { Discover.autoLists(st) } catch (e: Exception) { emptyList() }
+            if (auto.isEmpty() || isFinishing) return@thread
+            val names = auto.joinToString("\n") { "• " + (if (it.first == 7878) "Radarr" else "Sonarr") + " : " + it.third.optString("name") }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                dialogBuilder().setTitle("Téléchargements automatiques")
+                    .setMessage("Ces listes ajoutent et téléchargent des titres toutes seules, sans ton accord :\n\n$names\n\nLes désactiver ? (les titres déjà ajoutés restent)")
+                    .setPositiveButton("Désactiver") { _, _ ->
+                        thread {
+                            val ok = auto.count { Discover.disableAuto(st, it) }
+                            runOnUiThread { Toast.makeText(this, if (ok == auto.size) "Ajout automatique désactivé" else "Échec : désactive-les dans Radarr → Réglages → Listes", Toast.LENGTH_LONG).show() }
+                        }
+                    }
+                    .setNegativeButton("Plus tard", null).show()
+            }
+        }
     }
 
     override fun onNewIntent(i: Intent?) {
