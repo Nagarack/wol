@@ -51,6 +51,9 @@ class MediaTab(private val a: Activity, private val st: Settings) {
         tools.addView(a.rowItem("Nettoyage", "Films vus depuis plus de 3 mois") { LibraryUi3.cleanup(a, st) })
         tools.addView(a.rowItem("Qualité et doublons", "Films sous 720p, titres en double") { LibraryUi2.quality(a, st) })
         tools.addView(a.rowItem("Sous-titres français", "Éléments qui n'en ont pas") { LibraryUi.subtitles(a, st) })
+        tools.addView(a.rowItem("Synchroniser les sous-titres", "Recaler un sous-titre décalé (Bazarr)") {
+            if (st.get("kBazarr").trim().isEmpty()) android.widget.Toast.makeText(a, "Ajoute d'abord la clé Bazarr dans Réglages", android.widget.Toast.LENGTH_LONG).show() else BazarrSync.open(a, st)
+        })
         val maint = a.foldable(col, "Maintenance", st, "maint", false)
         maint.addView(a.rowItem("Mettre à jour les conteneurs", "Sauvegarde puis mise à jour de Docker") { LibraryUi4.docker(a, st) })
         val links = a.foldable(col, "Ouvrir dans le navigateur", st, "links", false)
