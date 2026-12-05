@@ -272,6 +272,16 @@ object RemoteUi {
             a.dialogBuilder().setMessage("Éteindre la télévision ?").setPositiveButton("Éteindre") { _, _ -> fire("Extinction envoyée", listOf("KEY_POWER")) }.setNegativeButton("Annuler", null).show()
         }
         c.addView(row(wake, off))
+        c.addView(row(a.btn("Lancer Jellyfin sur la télé", Pal.PURPLE, 46) {
+            setMsg("Lancement de Jellyfin (allume la télé si besoin)…", null)
+            thread {
+                val m = try {
+                    val rr = Net.call("POST", st.tablet() + "/tv/openapp", json = JSONObject().put("pin", st.pin()).put("ip", st.get("kTvIp").trim()).toString(), timeout = 60000)
+                    if (rr.ok) JSONObject(rr.body).optString("message", "OK") else "Erreur " + rr.code + (if (rr.code == 404) " : mets à jour le serveur de la tablette (v16)" else "")
+                } catch (e: Exception) { "Tablette injoignable" }
+                a.runOnUiThread { setMsg(m, true) }
+            }
+        }))
         c.addView(row(a.btn2("Fermer Jellyfin (quitter l'appli)", Pal.AMBER, 46) {
             setMsg("Fermeture de l'appli…", null)
             thread {

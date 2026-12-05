@@ -22,7 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 15
+VERSION = 16
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -387,6 +387,53 @@ def tv_close_app(ip):
     tv_keys(ip, ["KEY_RETURN:hold"])
     tv_keys(ip, ["KEY_EXIT"])
     return "Fermeture envoyée (Retour long + Exit)"
+
+
+def tv_open_app(ip):
+    """Lance Jellyfin sur la télé : allume la télé si besoin, puis API applications (POST), sinon commande WebSocket de lancement."""
+    msg = []
+    if tv_info(ip) is None:
+        ok, m = tv_wake(ip)
+        for _ in range(25):   # la télé met quelques secondes à répondre
+            if tv_info(ip) is not None:
+                break
+            time.sleep(1)
+        if tv_info(ip) is None:
+            return False, "La télé ne répond pas après l'allumage"
+        time.sleep(4)   # laisse le temps à l'interface de démarrer
+        msg.append("télé allumée")
+    ids = []
+    try:
+        with urllib.request.urlopen(f"http://{ip}:8001/api/v2/applications", timeout=4) as r:
+            for a in json.loads(r.read()).get("data", {}).get("applications", []) or []:
+                if "jellyfin" in json.dumps(a).lower():
+                    ids.append(a.get("appId") or a.get("id"))
+    except Exception:
+        pass
+    ids = [x for x in ids if x] + ["AprZAARz4r.Jellyfin"]
+    for i in ids:
+        try:
+            req = urllib.request.Request(f"http://{ip}:8001/api/v2/applications/{i}", method="POST", data=b"")
+            with urllib.request.urlopen(req, timeout=6) as r:
+                if r.status < 300:
+                    return True, "Jellyfin lancé" + (" (" + ", ".join(msg) + ")" if msg else "")
+        except Exception:
+            pass
+    # Repli : commande de lancement par la connexion de télécommande
+    try:
+        with _tv_lock:
+            ws = _tv_conn.get(ip)
+            if ws is None:
+                ws = _tv_connect(ip, 8002, True, None)
+                _tv_conn[ip] = ws
+            for i in ids:
+                ws.send(json.dumps({"method": "ms.channel.emit", "params": {"event": "ed.apps.launch", "to": "host",
+                                    "data": {"action_type": "NATIVE_LAUNCH", "appId": i}}}))
+                time.sleep(0.3)
+            ws.t = time.time()
+        return True, "Lancement envoyé (si rien ne s'ouvre, ouvre Jellyfin une fois à la main)"
+    except Exception as e:
+        return False, f"Télé injoignable ou refus : {e}"
 
 
 # ---------------- Minuteur d'arrêt : télé / PC (tourne sur la tablette, même appli fermée) ----------------
@@ -1010,6 +1057,15 @@ class WebHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self._json(200, {"ok": False, "message": f"Télé injoignable ou refus : {e}"})
                 return self._json(200, {"ok": True, "message": "OK"})
+            if self.path == "/tv/openapp":
+                ip = str(data.get("ip", "")).strip()
+                if not ip:
+                    return self._json(400, {"message": "Adresse de la télé manquante"})
+                try:
+                    ok, m = tv_open_app(ip)
+                    return self._json(200, {"ok": ok, "message": m})
+                except Exception as e:
+                    return self._json(200, {"ok": False, "message": f"Télé injoignable ou refus : {e}"})
             if self.path == "/tv/closeapp":
                 ip = str(data.get("ip", "")).strip()
                 if not ip:
