@@ -41,14 +41,14 @@ class MainActivity : Activity() {
     private lateinit var views: List<View>
     private lateinit var navs: List<TextView>
     private var current = -1
+    private var dlSel = 0   // sous-onglet de « En cours » : 0 = téléchargements, 1 = qBittorrent
     private val handler = Handler(Looper.getMainLooper())
 
     private val poll = object : Runnable {
         override fun run() {
             if (current == 0) { refreshPc(); power.refresh() }
-            if (current == 2) queue.refresh()
-            if (current == 3) qb.refresh()
-            if (current == 4) media.refresh()
+            if (current == 2) { if (dlSel == 0) queue.refresh() else qb.refresh() }
+            if (current == 3) media.refresh()
             handler.postDelayed(this, 2000)
         }
     }
@@ -80,7 +80,8 @@ class MainActivity : Activity() {
         settingsTab = SettingsTab(this, st)
         listTab = ListTab(this, st)
         val settings = settingsTab
-        views = listOf(buildPcTab(), search.view, queue.view, qb.view, media.view, listTab.view, settings.view)
+        val dl = buildDownloadsTab()
+        views = listOf(buildPcTab(), search.view, dl, media.view, listTab.view, settings.view)
 
         val frame = FrameLayout(this)
         for (v in views) frame.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -89,8 +90,8 @@ class MainActivity : Activity() {
         nav.orientation = LinearLayout.HORIZONTAL
         nav.setBackgroundColor(Pal.CARD)
         nav.setPadding(dp(6), dp(6), dp(6), dp(6))
-        val icons = listOf(R.drawable.ic_pc, R.drawable.ic_search, R.drawable.ic_download, R.drawable.ic_swap, R.drawable.ic_play, R.drawable.ic_list, R.drawable.ic_settings)
-        val names = listOf("PC", "Chercher", "En cours", "qBit", "Média", "Listes", "Réglages")
+        val icons = listOf(R.drawable.ic_pc, R.drawable.ic_search, R.drawable.ic_download, R.drawable.ic_play, R.drawable.ic_list, R.drawable.ic_settings)
+        val names = listOf("PC", "Chercher", "En cours", "Média", "Listes", "Réglages")
         val list = ArrayList<TextView>()
         for (i in icons.indices) {
             val t = tv(names[i], 11f, Pal.MUTED)
@@ -122,6 +123,44 @@ class MainActivity : Activity() {
         show(0)
         if (savedInstanceState == null) handleIntent(intent)
         if (savedInstanceState == null) checkAutoAdd()
+    }
+
+    // « En cours » : téléchargements (Radarr/Sonarr) et qBittorrent réunis dans un seul onglet, avec un sélecteur en haut
+    private fun buildDownloadsTab(): View {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        val seg = LinearLayout(this)
+        seg.orientation = LinearLayout.HORIZONTAL
+        seg.setPadding(dp(20), dp(12), dp(20), dp(0))
+        val frame = FrameLayout(this)
+        val labels = listOf("Téléchargements", "qBittorrent")
+        val chips = ArrayList<TextView>()
+        fun pick(i: Int) {
+            dlSel = i
+            queue.view.visibility = if (i == 0) View.VISIBLE else View.GONE
+            qb.view.visibility = if (i == 1) View.VISIBLE else View.GONE
+            for ((k, c) in chips.withIndex()) {
+                c.setTextColor(if (k == i) Color.WHITE else Pal.MUTED)
+                c.background = rounded(if (k == i) Pal.BLUE else Pal.CARD, 18, if (k == i) Pal.BLUE else Pal.BORDER)
+            }
+            if (current == 2) { if (i == 0) queue.refresh() else qb.refresh() }
+        }
+        for ((i, l) in labels.withIndex()) {
+            val c = tv(l, 14f, Pal.MUTED)
+            c.gravity = Gravity.CENTER
+            c.setPadding(dp(12), dp(9), dp(12), dp(9))
+            c.setOnClickListener { pick(i) }
+            val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
+            lp.rightMargin = if (i == 0) dp(8) else 0
+            seg.addView(c, lp)
+            chips.add(c)
+        }
+        frame.addView(queue.view, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(qb.view, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(seg, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        pick(0)
+        return root
     }
 
     // Des listes Radarr/Sonarr qui ajoutent et téléchargent seules (synchro toutes les ~6 h) : on prévient dès l'ouverture
@@ -187,7 +226,7 @@ class MainActivity : Activity() {
 
     private fun show(i: Int) {
         hideKeyboard()
-        if (current == 6 && i != 6) settingsTab.persist()
+        if (current == 5 && i != 5) settingsTab.persist()
         val changed = i != current
         current = i
         for ((k, v) in views.withIndex()) v.visibility = if (k == i) View.VISIBLE else View.GONE
@@ -208,10 +247,9 @@ class MainActivity : Activity() {
             v.animate().alpha(1f).setDuration(160).start()
         }
         if (i == 0) { refreshPc(); power.refresh() }
-        if (i == 2) queue.refresh()
-        if (i == 3) qb.refresh()
-        if (i == 4) media.refresh()
-        if (i == 5) listTab.refresh()
+        if (i == 2) { if (dlSel == 0) queue.refresh() else qb.refresh() }
+        if (i == 3) media.refresh()
+        if (i == 4) listTab.refresh()
     }
 
     // ---------- Onglet PC (Wake-on-LAN inchangé + Chroniques) ----------
