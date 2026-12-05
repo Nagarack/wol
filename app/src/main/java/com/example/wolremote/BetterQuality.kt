@@ -55,11 +55,17 @@ object BetterQuality {
                             val q = o.optJSONObject("quality")?.optJSONObject("quality")?.str("name") ?: ""
                             val rej = o.optBoolean("rejected", false)
                             c.addView(a.tv(q + "  ·  " + gb(o.optLong("size")) + "  ·  " + o.optInt("seeders", 0) + " sources" + (if (rej) "  ·  refusé par Radarr" else ""), 12f, if (rej) Pal.AMBER else Pal.MUTED))
+                            val reasons = (0 until (o.optJSONArray("rejections")?.length() ?: 0)).map { o.optJSONArray("rejections")!!.optString(it) }.filter { it.isNotEmpty() }
+                            if (rej && reasons.isNotEmpty()) c.addView(a.tv("Pourquoi : " + reasons.take(3).joinToString(" · "), 12f, Pal.AMBER))
                             val res = a.tv("", 12f, Pal.MUTED)
-                            val b = a.btn2("Télécharger cette version", Pal.GREEN, 38) {}
+                            val b = a.btn2(if (rej) "Forcer le téléchargement" else "Télécharger cette version", if (rej) Pal.AMBER else Pal.GREEN, 38) {}
                             b.setOnClickListener {
                                 b.isEnabled = false; res.text = "Envoi à Radarr…"
                                 thread {
+                                    if (rej && !a.confirmWait("Radarr refuse cette version", (if (reasons.isEmpty()) "Aucune raison détaillée." else reasons.joinToString("\n") { "• $it" }) + "\n\nLe téléchargement peut se faire, mais Radarr risque de ne pas l'importer. Forcer quand même ?", "Forcer")) {
+                                        a.runOnUiThread { b.isEnabled = true; res.text = "Annulé." }
+                                        return@thread
+                                    }
                                     val rr = try { Net.call("POST", "$base/api/v3/release", key, JSONObject().put("guid", o.str("guid")).put("indexerId", o.optInt("indexerId")).toString(), 60000) } catch (e: Exception) { null }
                                     a.runOnUiThread {
                                         res.text = if (rr != null && rr.ok) "Lancé : suis-le dans « En cours »." else "Refusé" + (if (rr != null) " (" + rr.code + ") " + rr.body.take(120) else " (injoignable)")
