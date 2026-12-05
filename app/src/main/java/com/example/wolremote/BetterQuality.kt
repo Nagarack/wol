@@ -44,7 +44,7 @@ object BetterQuality {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
                         val q = o.optJSONObject("quality")?.optJSONObject("quality")
-                        if (rank(q) > curRank && !Rel.isDisc(o.str("title"))) better.add(o)
+                        if (rank(q) > curRank && !Rel("", 0, "", o.str("title"), 0L, 0, "", "", "", emptyList()).isDisc()) better.add(o)
                     }
                     better.sortWith(compareByDescending<JSONObject> { rank(it.optJSONObject("quality")?.optJSONObject("quality")) }.thenByDescending { it.optInt("seeders", 0) })
                     a.runOnUiThread {
