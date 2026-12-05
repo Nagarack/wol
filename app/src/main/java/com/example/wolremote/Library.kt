@@ -601,7 +601,7 @@ object LibraryUi3 {
                             val ovt = a.tv(x.overview.ifEmpty { "Pas de résumé." }, 13f, Pal.MUTED)
                             ovt.maxLines = 4; ovt.ellipsize = android.text.TextUtils.TruncateAt.END; ovt.setLineSpacing(a.dp(2).toFloat(), 1f)
                             tcol.addView(ovt)
-                            row.setOnClickListener { RemoteUi.playOn(a, st, x.id, x.title) }
+                            row.setOnClickListener { TvPlay.run(a, st, x.id, x.title) }
                             row.setOnLongClickListener {
                                 a.dialogBuilder().setMessage("Marquer « " + x.title + " » comme vu ?")
                                     .setPositiveButton("Oui") { _, _ ->

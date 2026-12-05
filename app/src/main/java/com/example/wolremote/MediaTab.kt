@@ -40,6 +40,7 @@ class MediaTab(private val a: Activity, private val st: Settings) {
         recentBox.orientation = LinearLayout.VERTICAL
         recents.addView(recentBox)
         col.addView(a.section("Explorer"))
+        col.addView(a.rowItem("Bibliothèque", "Tes films et séries : touche un titre pour le lancer sur la télé") { Browse.open(a, st) })
         col.addView(a.rowItem("Découvrir", "Films et séries : populaires, nouveautés, à venir") { LibraryUi5.discover(a, st) })
         col.addView(a.rowItem("Continuer à regarder", "Reprendre un film ou un épisode commencé") { LibraryUi5.resume(a, st) })
         col.addView(a.rowItem("Télécommande", "Piloter la télévision ou un autre appareil Jellyfin") { RemoteUi.open(a, st) })

@@ -865,7 +865,7 @@ object LibraryUi5 {
                         val (row, tcol) = a.mediaCard(st.base(8096) + "/Items/" + x.id + "/Images/Primary?maxHeight=300&quality=80", 112, 64, x.title, emptyList())
                         tcol.addView(a.progress(pct))
                         tcol.addView(a.tv("$pct % vu  ·  reste " + (if (left >= 60) (left / 60).toString() + " h " + (left % 60) + " min" else "$left min"), 13f, Pal.MUTED))
-                        row.setOnClickListener { RemoteUi.playOn(a, st, x.id, x.title, x.posTicks) }
+                        row.setOnClickListener { TvPlay.run(a, st, x.id, x.title, x.posTicks) }
                         row.setOnLongClickListener {
                             a.dialogBuilder().setMessage("Marquer « " + x.title + " » comme vu ?")
                                 .setPositiveButton("Oui") { _, _ ->
