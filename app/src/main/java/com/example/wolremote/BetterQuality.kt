@@ -28,6 +28,7 @@ object BetterQuality {
         val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
         body.addView(info); body.addView(search); body.addView(list)
         var movies = ArrayList<JSONObject>()
+        var profiles = HashMap<Int, String>()   // id -> nom des profils de qualité Radarr
         val base = st.base(7878)
 
         fun showReleases(m: JSONObject, holder: LinearLayout, status: android.widget.TextView) {
@@ -93,6 +94,23 @@ object BetterQuality {
                 val status = a.tv("", 12f, Pal.MUTED)
                 val holder = LinearLayout(a); holder.orientation = LinearLayout.VERTICAL
                 c.addView(a.btn2("Chercher une meilleure qualité", Pal.BLUE, 38) { showReleases(m, holder, status) })
+                val uhd = profiles.entries.firstOrNull { it.value.lowercase().let { n -> n.contains("ultra") || n.contains("4k") || n.contains("2160") } }
+                val curProf = profiles[m.optInt("qualityProfileId")] ?: ""
+                if (uhd != null && m.optInt("qualityProfileId") != uhd.key) {
+                    val up = a.btn2("Passer ce film en « " + uhd.value + " » (4K)", Pal.AMBER, 38) {}
+                    up.setOnClickListener {
+                        up.isEnabled = false; status.text = "Changement de profil (« $curProf » → « " + uhd.value + " »)…"; status.setTextColor(Pal.MUTED)
+                        thread {
+                            val body = JSONObject(m.toString()).put("qualityProfileId", uhd.key)
+                            val rr = try { Net.call("PUT", "$base/api/v3/movie/" + m.optInt("id"), key, body.toString(), 30000) } catch (e: Exception) { null }
+                            a.runOnUiThread {
+                                if (rr != null && rr.ok) { m.put("qualityProfileId", uhd.key); up.visibility = android.view.View.GONE; showReleases(m, holder, status) }
+                                else { up.isEnabled = true; status.text = "Radarr a refusé le changement" + (if (rr != null) " (" + rr.code + ")" else ""); status.setTextColor(Pal.RED) }
+                            }
+                        }
+                    }
+                    c.addView(up)
+                }
                 c.addView(status); c.addView(holder)
                 list.addView(c, LinearLayout.LayoutParams(MATCH, WRAP).also { it.topMargin = a.dp(8) })
             }
@@ -118,6 +136,7 @@ object BetterQuality {
                 var warn = ""
                 if (pr != null && pr.ok) {
                     val pa = JSONArray(pr.body)
+                    for (i in 0 until pa.length()) profiles[pa.getJSONObject(i).optInt("id")] = pa.getJSONObject(i).str("name")
                     val noUp = (0 until pa.length()).map { pa.getJSONObject(it) }.filter { !it.optBoolean("upgradeAllowed", true) }.map { it.str("name") }
                     if (noUp.isNotEmpty()) warn = "\nAttention : les profils « " + noUp.joinToString(", ") + " » n'autorisent pas les améliorations (Radarr → Réglages → Profils → Upgrades Allowed), sinon une nouvelle version peut être ignorée à l'import."
                 }
