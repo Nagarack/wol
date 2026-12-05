@@ -15,9 +15,9 @@ object Remote {
     // Sessions vues par Jellyfin mais non pilotables (pour le diagnostic)
     var skipped: List<String> = emptyList()
 
-    fun sessions(st: Settings): List<Sess> {
+    fun sessions(st: Settings, within: Int = 3600): List<Sess> {
         // Par défaut Jellyfin n'affiche que les sessions actives depuis 16 min : on élargit à 1 h
-        val r = Jellyfin.get(st, "/Sessions?ActiveWithinSeconds=3600", 8000)
+        val r = Jellyfin.get(st, "/Sessions?ActiveWithinSeconds=$within", 8000)
         if (!r.ok) throw Exception("Jellyfin : HTTP " + r.code)
         val a = JSONArray(r.body)
         val out = ArrayList<Sess>()
@@ -49,7 +49,7 @@ object Remote {
         val ip = st.get("kTvIp").trim()
         if (ip.isEmpty()) return "Renseigne l'adresse IP de la télé dans Réglages."
         return try {
-            val r = Net.call("POST", st.tablet() + "/tv/key", json = JSONObject().put("pin", st.pin()).put("ip", ip).put("keys", JSONArray(keys)).toString(), timeout = 45000)
+            val r = Net.call("POST", st.tablet() + "/tv/key", json = JSONObject().put("pin", st.pin()).put("ip", ip).put("keys", JSONArray(keys)).toString(), timeout = 45000, keepAlive = true)
             if (r.code == 404) "Mets à jour le serveur de la tablette (Réglages, Serveur)."
             else if (!r.ok) "Tablette : HTTP " + r.code
             else JSONObject(r.body).let { if (it.optBoolean("ok")) null else it.optString("message") }

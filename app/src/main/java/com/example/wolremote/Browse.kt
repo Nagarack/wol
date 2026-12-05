@@ -27,20 +27,31 @@ object TvPlay {
                 if (!rr.ok) { say("Le serveur de la tablette ne connaît pas encore cette commande (mets-le à jour en v16)."); return@thread }
                 val ok0 = JSONObject(rr.body).optBoolean("ok", false)
                 if (!ok0) say("Lancement : " + JSONObject(rr.body).optString("message") + "\nJ'essaie quand même d'envoyer le film…")
-                Thread.sleep(6000)
+                // On attend que l'appli de la télé se soit vraiment annoncée à Jellyfin (session récente), au lieu d'une pause fixe
+                var target: Remote.Sess? = null
+                for (i in 1..15) {
+                    say("Démarrage de Jellyfin sur la télé… ($i/15)")
+                    target = try { tvSession(Remote.sessions(st, 25)) } catch (e: Exception) { null }
+                    if (target != null) break
+                    Thread.sleep(1500)
+                }
+                if (target == null) target = try { tvSession(Remote.sessions(st)) } catch (e: Exception) { null }
+                if (target == null) { say("Jellyfin ne s'est pas annoncé sur la télé. Ouvre l'appli Jellyfin sur la télé et réessaie."); return@thread }
+                val tgt: Remote.Sess = target
+                Thread.sleep(2500)   // laisse l'interface finir de s'afficher avant d'envoyer le film
                 var done = false
-                for (attempt in 1..8) {
-                    say("Envoi du film à la télé… (essai $attempt/8)")
-                    val s = try { tvSession(Remote.sessions(st)) } catch (e: Exception) { null }
-                    if (s != null) {
-                        val ok = try { Remote.play(st, s.id, itemId, startTicks) } catch (e: Exception) { false }
-                        if (ok) {
-                            Thread.sleep(4000)
-                            val chk = try { Remote.sessions(st).firstOrNull { it.id == s.id } } catch (e: Exception) { null }
-                            if (chk != null && chk.title.isNotEmpty()) { say("Lecture lancée sur " + s.name + " ✓"); done = true; break }
+                for (attempt in 1..3) {
+                    say("Envoi du film à " + tgt.name + "…")
+                    val ok = try { Remote.play(st, tgt.id, itemId, startTicks) } catch (e: Exception) { false }
+                    if (ok) {
+                        // un seul envoi, puis on laisse le temps de démarrer : renvoyer trop vite relance le film et peut déformer l'image
+                        for (w in 1..8) {
+                            Thread.sleep(1500)
+                            val chk = try { Remote.sessions(st, 60).firstOrNull { it.id == tgt.id } } catch (e: Exception) { null }
+                            if (chk != null && chk.title.isNotEmpty()) { say("Lecture lancée sur " + tgt.name + " ✓"); done = true; break }
                         }
+                        if (done) break
                     }
-                    Thread.sleep(3000)
                 }
                 if (!done) say("Jellyfin ne répond pas sur la télé. Ouvre l'appli Jellyfin sur la télé et réessaie.")
             } catch (e: Exception) { say("Erreur : " + e.message) }

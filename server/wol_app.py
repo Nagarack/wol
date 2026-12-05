@@ -22,7 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 16
+VERSION = 17
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -135,6 +135,10 @@ class _WS:
         import base64
         import ssl
         raw = socket.create_connection((ip, port), timeout=timeout)
+        try:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # pas d'attente avant l'envoi d'une touche
+        except Exception:
+            pass
         if use_ssl:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
@@ -304,7 +308,7 @@ def tv_keys(ip, keys, port=8002, use_ssl=True, timeout=None):
     with _tv_lock:
         for attempt in (0, 1):
             ws = _tv_conn.get(ip)
-            if ws is not None and time.time() - ws.t > 120:
+            if ws is not None and time.time() - ws.t > 900:
                 ws.close()
                 ws = None
             try:
@@ -926,10 +930,28 @@ refresh(); setInterval(refresh, 4000);
 
 
 class WebHandler(BaseHTTPRequestHandler):
+    # Connexion gardée ouverte entre deux touches (le téléphone évite la poignée de main à chaque appui)
+    protocol_version = "HTTP/1.1"
+    timeout = 30
+
+    def send_header(self, k, v):
+        if k.lower() == "content-length":
+            self._has_len = True
+        super().send_header(k, v)
+
+    def end_headers(self):
+        # Sans Content-Length, le client attendrait la fin de connexion : on la ferme comme avant
+        if not getattr(self, "_has_len", False):
+            super().send_header("Connection", "close")
+            self.close_connection = True
+        self._has_len = False
+        super().end_headers()
+
     def _json(self, code, data):
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
