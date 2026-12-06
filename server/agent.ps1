@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 19
+$agentVersion = 20
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -44,6 +44,53 @@ if ($pending) {
 Start-Sleep -Seconds 60                   # laisse Windows finir un eventuel auto-login
 Set-ItemProperty -Path $key -Name AutoAdminLogon -Value "0"
 Log ("auto-login desarme ; session ouverte=" + (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0))
+'@
+
+$clickScript = @'
+param($Exe, $ArgLine, $X, $Y, $Wait)
+$log = "C:\wol\run.log"
+function L($m) { Add-Content -Path $log -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + " " + $m) }
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WolWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+[void][WolWin]::SetProcessDPIAware()
+try {
+    if ($ArgLine) { Start-Process -FilePath $Exe -ArgumentList $ArgLine -WorkingDirectory (Split-Path -Parent $Exe) }
+    else { Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe) }
+    $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
+    $end = (Get-Date).AddSeconds([int]$Wait)
+    $h = [IntPtr]::Zero
+    while ((Get-Date) -lt $end -and $h -eq [IntPtr]::Zero) {
+        Start-Sleep -Milliseconds 500
+        $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+        if ($p) { $h = $p.MainWindowHandle }
+    }
+    if ($h -eq [IntPtr]::Zero) { L "fenetre introuvable ($name)"; exit }
+    Start-Sleep -Seconds 4
+    $r = New-Object WolWin+RECT
+    [void][WolWin]::GetWindowRect($h, [ref]$r)
+    [void][WolWin]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 400
+    $cx = [int]($r.Left + ($r.Right - $r.Left) * [double]$X / 100)
+    $cy = [int]($r.Top + ($r.Bottom - $r.Top) * [double]$Y / 100)
+    [void][WolWin]::SetCursorPos($cx - 3, $cy - 2)
+    Start-Sleep -Milliseconds 300
+    [void][WolWin]::SetCursorPos($cx, $cy)
+    Start-Sleep -Milliseconds 300
+    [WolWin]::mouse_event(2, 0, 0, 0, 0)
+    Start-Sleep -Milliseconds 80
+    [WolWin]::mouse_event(4, 0, 0, 0, 0)
+    L ("clic en " + $cx + "," + $cy + " (fenetre " + $r.Left + "," + $r.Top + "," + $r.Right + "," + $r.Bottom + ")")
+} catch { L ("erreur : " + $_.Exception.Message) }
 '@
 try {
     $bootPath = "C:\wol\boot.ps1"
@@ -170,19 +217,29 @@ while ($l.IsListening) {
                 $argLine = if ($body) { [string]$body.args } else { "" }
                 $user = (Get-CimInstance Win32_ComputerSystem).UserName
                 $isUrl = $exe -match '^[a-zA-Z][a-zA-Z0-9+.-]*://'
+                $admin = [bool]($body -and $body.admin)
+                $clickX = if ($body -and $body.clickx) { [double]$body.clickx } else { 0 }
+                $clickY = if ($body -and $body.clicky) { [double]$body.clicky } else { 0 }
+                $doClick = ($clickX -gt 0 -and $clickY -gt 0 -and -not $isUrl)
                 if (-not $exe) { $r = "nopath" }
                 elseif (-not $user) { $r = "nosession" }
                 elseif (-not $isUrl -and -not (Test-Path -LiteralPath $exe)) { $r = "notfound" }
                 else {
                     $tn = "WOL Run"
                     Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
-                    if ($isUrl) { $act = New-ScheduledTaskAction -Execute "explorer.exe" -Argument $exe }
+                    if ($doClick) {
+                        if (-not (Test-Path "C:\wol")) { New-Item -ItemType Directory -Path "C:\wol" | Out-Null }
+                        Set-Content -Path "C:\wol\runclick.ps1" -Value $clickScript -Encoding UTF8
+                        $ca = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\wol\runclick.ps1" -Exe "' + $exe + '" -ArgLine "' + ($argLine -replace '"','') + '" -X ' + $clickX + ' -Y ' + $clickY + ' -Wait 60'
+                        $act = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $ca
+                    }
+                    elseif ($isUrl) { $act = New-ScheduledTaskAction -Execute "explorer.exe" -Argument $exe }
                     elseif ($exe -match '\.exe$') {
                         if ($argLine) { $act = New-ScheduledTaskAction -Execute $exe -Argument $argLine -WorkingDirectory (Split-Path -Parent $exe) }
                         else { $act = New-ScheduledTaskAction -Execute $exe -WorkingDirectory (Split-Path -Parent $exe) }
                     }
                     else { $act = New-ScheduledTaskAction -Execute "cmd.exe" -Argument ('/c start "" "' + $exe + '" ' + $argLine) }
-                    $prin = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+                    $prin = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $(if ($admin -or $doClick) { "Highest" } else { "Limited" })
                     $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
                     Register-ScheduledTask -TaskName $tn -Action $act -Principal $prin -Settings $set | Out-Null
                     Start-ScheduledTask -TaskName $tn

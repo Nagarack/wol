@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 19
+VERSION = 20
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1058,7 +1058,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 items = data.get("items")
                 if not isinstance(items, list) or len(items) > 100:
                     return self._json(400, {"message": "Liste invalide"})
-                clean = [{"name": str(i.get("name", ""))[:60], "path": str(i.get("path", ""))[:500], "args": str(i.get("args", ""))[:500]}
+                clean = [{"name": str(i.get("name", ""))[:60], "path": str(i.get("path", ""))[:500], "args": str(i.get("args", ""))[:500],
+                  "admin": bool(i.get("admin")), "clickx": float(i.get("clickx") or 0), "clicky": float(i.get("clicky") or 0)}
                          for i in items if isinstance(i, dict) and i.get("path")]
                 tmp = PROG_FILE + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
@@ -1069,13 +1070,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 path_ = str(data.get("path", "")).strip()
                 if not path_:
                     return self._json(400, {"message": "Chemin manquant"})
-                body_ = json.dumps({"path": path_, "args": str(data.get("args", ""))}).encode()
+                body_ = json.dumps({"path": path_, "args": str(data.get("args", "")), "admin": bool(data.get("admin")),
+                                    "clickx": float(data.get("clickx") or 0), "clicky": float(data.get("clicky") or 0)}).encode()
                 req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/run", data=body_, method="POST",
                                              headers={"X-Secret": SECRET, "Content-Type": "application/json"})
                 try:
                     res = json.loads(urllib.request.urlopen(req, timeout=20).read())
                 except urllib.error.HTTPError as e:
-                    return self._json(200, {"ok": False, "message": "Le PC doit avoir l'agent à jour (v19) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                    return self._json(200, {"ok": False, "message": "Le PC doit avoir l'agent à jour (v20) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
                 except Exception:
                     return self._json(200, {"ok": False, "message": "PC injoignable (éteint ?)"})
                 msgs = {"started": "Programme lancé sur le PC", "nosession": "Aucune session ouverte sur le PC",

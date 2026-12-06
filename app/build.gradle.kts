@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.wolremote"
         minSdk = 24
         targetSdk = 34
-        versionCode = 88
-        versionName = "3.49"
+        versionCode = 89
+        versionName = "3.50"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
