@@ -18,11 +18,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 18
+VERSION = 19
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -348,6 +349,18 @@ def seen_load():
 def seen_save(s):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(s), f)
+
+
+PROG_FILE = os.path.expanduser("~/wol_programs.json")
+
+
+def prog_load():
+    try:
+        with open(PROG_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, list) else []
+    except Exception:
+        return []
 
 
 LIST_FILE = os.path.expanduser("~/wol_list.json")
@@ -984,6 +997,8 @@ class WebHandler(BaseHTTPRequestHandler):
             return self._json(200, {"items": sorted(seen_load())})
         if self.path == "/list":
             return self._json(200, {"items": list_load()})
+        if self.path == "/programs":
+            return self._json(200, {"items": prog_load()})
         if self.path == "/vacation":
             return self._json(200, {"on": vacation})
         if self.path == "/docker/status":
@@ -1039,6 +1054,34 @@ class WebHandler(BaseHTTPRequestHandler):
                         "invalid": "Fichier téléchargé invalide, rien n'a changé",
                         "error": "Le PC n'a pas pu télécharger la mise à jour"}
                 return self._json(200, {"message": msgs.get(res.get("result"), "OK")})
+            if self.path == "/programs":
+                items = data.get("items")
+                if not isinstance(items, list) or len(items) > 100:
+                    return self._json(400, {"message": "Liste invalide"})
+                clean = [{"name": str(i.get("name", ""))[:60], "path": str(i.get("path", ""))[:500], "args": str(i.get("args", ""))[:500]}
+                         for i in items if isinstance(i, dict) and i.get("path")]
+                tmp = PROG_FILE + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(clean, f, ensure_ascii=False)
+                os.replace(tmp, PROG_FILE)
+                return self._json(200, {"ok": True, "count": len(clean)})
+            if self.path == "/run":
+                path_ = str(data.get("path", "")).strip()
+                if not path_:
+                    return self._json(400, {"message": "Chemin manquant"})
+                body_ = json.dumps({"path": path_, "args": str(data.get("args", ""))}).encode()
+                req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/run", data=body_, method="POST",
+                                             headers={"X-Secret": SECRET, "Content-Type": "application/json"})
+                try:
+                    res = json.loads(urllib.request.urlopen(req, timeout=20).read())
+                except urllib.error.HTTPError as e:
+                    return self._json(200, {"ok": False, "message": "Le PC doit avoir l'agent à jour (v19) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                except Exception:
+                    return self._json(200, {"ok": False, "message": "PC injoignable (éteint ?)"})
+                msgs = {"started": "Programme lancé sur le PC", "nosession": "Aucune session ouverte sur le PC",
+                        "notfound": "Fichier introuvable sur le PC (vérifie le chemin)", "nopath": "Chemin manquant"}
+                r = res.get("result")
+                return self._json(200, {"ok": r == "started", "message": msgs.get(r, str(r))})
             if self.path == "/list":
                 items = data.get("items")
                 if not isinstance(items, list) or len(items) > 5000:

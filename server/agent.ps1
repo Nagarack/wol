@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 18
+$agentVersion = 19
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -161,6 +161,34 @@ while ($l.IsListening) {
                     if (-not $dir) { $text = '{"result":"nodir"}' }
                     else { Start-Job -ScriptBlock $dockerJob -ArgumentList $docker, $dir, $dstatus | Out-Null; $text = '{"result":"started"}' }
                 }
+            }
+            elseif ($path -eq "/run") {
+                # Lance un programme dans la session ouverte de l'utilisateur (une tache SYSTEM serait invisible)
+                $body = $null
+                try { $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json } catch { }
+                $exe = if ($body) { [string]$body.path } else { "" }
+                $argLine = if ($body) { [string]$body.args } else { "" }
+                $user = (Get-CimInstance Win32_ComputerSystem).UserName
+                $isUrl = $exe -match '^[a-zA-Z][a-zA-Z0-9+.-]*://'
+                if (-not $exe) { $r = "nopath" }
+                elseif (-not $user) { $r = "nosession" }
+                elseif (-not $isUrl -and -not (Test-Path -LiteralPath $exe)) { $r = "notfound" }
+                else {
+                    $tn = "WOL Run"
+                    Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
+                    if ($isUrl) { $act = New-ScheduledTaskAction -Execute "explorer.exe" -Argument $exe }
+                    elseif ($exe -match '\.exe$') {
+                        if ($argLine) { $act = New-ScheduledTaskAction -Execute $exe -Argument $argLine -WorkingDirectory (Split-Path -Parent $exe) }
+                        else { $act = New-ScheduledTaskAction -Execute $exe -WorkingDirectory (Split-Path -Parent $exe) }
+                    }
+                    else { $act = New-ScheduledTaskAction -Execute "cmd.exe" -Argument ('/c start "" "' + $exe + '" ' + $argLine) }
+                    $prin = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+                    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+                    Register-ScheduledTask -TaskName $tn -Action $act -Principal $prin -Settings $set | Out-Null
+                    Start-ScheduledTask -TaskName $tn
+                    $r = "started"
+                }
+                $text = (@{ result = $r } | ConvertTo-Json -Compress)
             }
             elseif ($path -eq "/game/start") {
                 if (Test-GameRunning) { $r = "already" }

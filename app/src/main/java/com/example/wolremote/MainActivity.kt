@@ -46,7 +46,7 @@ class MainActivity : Activity() {
 
     private val poll = object : Runnable {
         override fun run() {
-            if (current == 0) { refreshPc(); power.refresh() }
+            if (current == 0) { refreshPc(); power.refresh(); programs.refresh() }
             if (current == 2) { if (dlSel == 0) queue.refresh() else qb.refresh() }
             if (current == 3) media.refresh()
             handler.postDelayed(this, 2000)
@@ -208,6 +208,7 @@ class MainActivity : Activity() {
     }
 
     private val power by lazy { PowerCard(this, st) }
+    private val programs by lazy { Programs(this, st) }
     private val updater by lazy { Updater(this) }
     override fun onResume() {
         super.onResume()
@@ -327,6 +328,8 @@ class MainActivity : Activity() {
                 .setNegativeButton("Annuler", null).show()
         }
         col.addView(pair(bStart, bStop))
+
+        col.addView(programs.view)
 
         col.addView(section("Minuteur"))
         sleepRow = rowItem("Minuteur d'arrêt", "Aucun minuteur", "›") { Sleep.open(this, st) { refreshSleep() } }
