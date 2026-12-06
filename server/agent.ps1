@@ -1,7 +1,55 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 17
+$agentVersion = 18
+
+# --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
+$bootScript = @'
+# Lance au demarrage (SYSTEM). Auto-login UNIQUEMENT si le reveil vient de l'appli. Journal : C:\wol\boot.log
+$log = "C:\wol\boot.log"
+function Log($m) {
+    try {
+        if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) { Remove-Item $log -Force }
+        Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $m)
+    } catch { }
+}
+$cfg = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
+$key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+Log "demarrage du PC"
+$pending = $false; $reached = $false
+for ($i = 0; $i -lt 90; $i++) {          # attend le reseau et la tablette (~4 min max)
+    try {
+        $r = Invoke-RestMethod -Uri "http://$($cfg.server):8080/consume-wake" -Headers @{ "X-Secret" = $cfg.secret } -TimeoutSec 3
+        $pending = [bool]$r.pending; $reached = $true
+        break
+    } catch { Start-Sleep -Seconds 2 }
+}
+$w = Get-ItemProperty $key -ErrorAction SilentlyContinue
+$hasPwd = $false
+try { $hasPwd = Test-Path "HKLM:\SECURITY\Policy\Secrets\DefaultPassword" } catch { }
+$pl = $null
+try { $pl = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device" -ErrorAction Stop).DevicePasswordLessBuildVersion } catch { }
+Log ("tablette joignable=$reached reveil_demande=$pending utilisateur=$($w.DefaultUserName) mot_de_passe_autologon=$hasPwd passwordless=$pl")
+if (-not $reached) { Log "tablette injoignable : pas d'auto-login (reseau ou adresse de la tablette ?)" }
+if ($pending) {
+    if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) {
+        Log "session deja ouverte : pas de redemarrage"
+    } else {
+        Set-ItemProperty -Path $key -Name AutoAdminLogon -Value "1"
+        Log "auto-login arme, redemarrage"
+        shutdown /r /t 0                  # redemarre une fois : la session s'ouvre toute seule
+        exit
+    }
+}
+Start-Sleep -Seconds 60                   # laisse Windows finir un eventuel auto-login
+Set-ItemProperty -Path $key -Name AutoAdminLogon -Value "0"
+Log ("auto-login desarme ; session ouverte=" + (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0))
+'@
+try {
+    $bootPath = "C:\wol\boot.ps1"
+    $cur = if (Test-Path $bootPath) { Get-Content $bootPath -Raw } else { "" }
+    if ($cur.Trim() -ne $bootScript.Trim()) { Set-Content -Path $bootPath -Value $bootScript -Encoding ASCII }
+} catch { }
 $task   = "WOL Chroniques"
 $folder = "C:\Users\Baka\Desktop\Chroniques"
 # Programmes ouverts "sur" le dossier mais qui ne sont pas le serveur : ignores

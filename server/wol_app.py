@@ -22,7 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 17
+VERSION = 18
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -969,7 +969,7 @@ class WebHandler(BaseHTTPRequestHandler):
             global last_wake
             if self.headers.get("X-Secret") != SECRET:
                 return self._json(403, {"message": "interdit"})
-            pending = time.time() - last_wake < 300
+            pending = time.time() - last_wake < 900   # le PC peut mettre plusieurs minutes à démarrer
             last_wake = 0.0
             return self._json(200, {"pending": pending})
         if self.path == "/version":
