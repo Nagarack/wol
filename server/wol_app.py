@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 20
+VERSION = 21
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1077,7 +1077,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 try:
                     res = json.loads(urllib.request.urlopen(req, timeout=20).read())
                 except urllib.error.HTTPError as e:
-                    return self._json(200, {"ok": False, "message": "Le PC doit avoir l'agent à jour (v20) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                    return self._json(200, {"ok": False, "message": "Le PC doit avoir l'agent à jour (v21) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
                 except Exception:
                     return self._json(200, {"ok": False, "message": "PC injoignable (éteint ?)"})
                 msgs = {"started": "Programme lancé sur le PC", "nosession": "Aucune session ouverte sur le PC",

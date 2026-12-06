@@ -66,7 +66,7 @@ class Programs(private val a: Activity, private val st: Settings) {
         thread {
             val m = try {
                 val r = Net.call("POST", st.tablet() + "/run", json = JSONObject().put("pin", st.pin()).put("path", o.str("path")).put("args", o.str("args")).put("admin", o.optBoolean("admin")).put("clickx", o.optDouble("clickx", 0.0)).put("clicky", o.optDouble("clicky", 0.0)).toString(), timeout = 30000)
-                if (r.ok) JSONObject(r.body).optString("message", "OK") else "Erreur " + r.code + (if (r.code == 404) " : mets à jour le serveur de la tablette (v20)" else "")
+                if (r.ok) JSONObject(r.body).optString("message", "OK") else "Erreur " + r.code + (if (r.code == 404) " : mets à jour le serveur de la tablette (v21)" else "")
             } catch (e: Exception) { "Tablette injoignable" }
             a.runOnUiThread { info.text = m }
         }

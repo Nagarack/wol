@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 20
+$agentVersion = 21
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -52,14 +52,31 @@ $log = "C:\wol\run.log"
 function L($m) { Add-Content -Path $log -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + " " + $m) }
 Add-Type @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public class WolWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static List<long[]> All() {
+    List<long[]> list = new List<long[]>();
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (IsWindowVisible(h)) {
+        RECT r; int pid;
+        GetWindowRect(h, out r); GetWindowThreadProcessId(h, out pid);
+        list.Add(new long[] { (long)h, pid, r.Left, r.Top, r.Right, r.Bottom });
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
 }
 "@
 [void][WolWin]::SetProcessDPIAware()
@@ -67,17 +84,36 @@ try {
     if ($ArgLine) { Start-Process -FilePath $Exe -ArgumentList $ArgLine -WorkingDirectory (Split-Path -Parent $Exe) }
     else { Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe) }
     $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
+    $dir = (Split-Path -Parent $Exe).ToLower()
     $end = (Get-Date).AddSeconds([int]$Wait)
-    $h = [IntPtr]::Zero
-    while ((Get-Date) -lt $end -and $h -eq [IntPtr]::Zero) {
-        Start-Sleep -Milliseconds 500
-        $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
-        if ($p) { $h = $p.MainWindowHandle }
+    $best = $null
+    $stable = 0
+    while ((Get-Date) -lt $end -and $stable -lt 6) {
+        Start-Sleep -Milliseconds 700
+        $best = $null
+        foreach ($w in [WolWin]::All()) {
+            $wd = $w[4] - $w[2]; $ht = $w[5] - $w[3]
+            if ($wd -lt 300 -or $ht -lt 200) { continue }
+            $pp = Get-Process -Id ([int]$w[1]) -ErrorAction SilentlyContinue
+            if (-not $pp) { continue }
+            $path = ""
+            try { $path = [string]$pp.Path } catch { }
+            if ($pp.ProcessName -eq $name -or $path.ToLower().StartsWith($dir)) {
+                if (-not $best -or ($wd * $ht) -gt (($best[4] - $best[2]) * ($best[5] - $best[3]))) { $best = $w }
+            }
+        }
+        if ($best) { $stable++ } else { $stable = 0 }
     }
-    if ($h -eq [IntPtr]::Zero) { L "fenetre introuvable ($name)"; exit }
-    Start-Sleep -Seconds 4
+    if (-not $best) {
+        $cand = ([WolWin]::All() | Where-Object { ($_[4] - $_[2]) -ge 300 } | ForEach-Object { ((Get-Process -Id ([int]$_[1]) -ErrorAction SilentlyContinue).ProcessName) + ":" + ($_[2..5] -join ",") }) -join " | "
+        L ("fenetre introuvable (" + $name + ") ; visibles : " + $cand)
+        exit
+    }
+    Start-Sleep -Seconds 2
+    $h = [IntPtr]([long]$best[0])
     $r = New-Object WolWin+RECT
     [void][WolWin]::GetWindowRect($h, [ref]$r)
+    if (($r.Right - $r.Left) -lt 300) { L "fenetre invalide"; exit }
     [void][WolWin]::SetForegroundWindow($h)
     Start-Sleep -Milliseconds 400
     $cx = [int]($r.Left + ($r.Right - $r.Left) * [double]$X / 100)
