@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 21
+VERSION = 22
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -942,6 +942,152 @@ refresh(); setInterval(refresh, 4000);
 </script></body></html>"""
 
 
+# ---------- Statistiques YouTube / TikTok ----------
+STATS_FILE = os.path.expanduser("~/wol_stats.json")
+_stats_lock = threading.Lock()
+
+
+def stats_load():
+    try:
+        with open(STATS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def stats_save(d):
+    tmp = STATS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, STATS_FILE)
+
+
+def _http_json(url, timeout=12):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "wol"}), timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def fetch_youtube(handle, key):
+    import urllib.parse
+    if not key:
+        raise ValueError("Clé API YouTube manquante")
+    h = handle.strip()
+    if not h.startswith("@"):
+        h = "@" + h
+    q = urllib.parse.urlencode({"part": "snippet,statistics,contentDetails", "forHandle": h, "key": key})
+    try:
+        d = _http_json("https://www.googleapis.com/youtube/v3/channels?" + q)
+    except urllib.error.HTTPError as e:
+        raise ValueError("Clé API refusée ou quota dépassé" if e.code in (400, 403) else f"YouTube : erreur {e.code}")
+    its = d.get("items") or []
+    if not its:
+        raise ValueError("Chaîne introuvable")
+    c = its[0]
+    st = c.get("statistics", {})
+    out = {"name": c.get("snippet", {}).get("title", h),
+           "followers": None if st.get("hiddenSubscriberCount") else int(st.get("subscriberCount", 0)),
+           "views": int(st.get("viewCount", 0)), "videos": int(st.get("videoCount", 0)), "recent": []}
+    up = c.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+    if up:
+        try:
+            pl = _http_json("https://www.googleapis.com/youtube/v3/playlistItems?" + urllib.parse.urlencode(
+                {"part": "contentDetails", "playlistId": up, "maxResults": 5, "key": key}))
+            ids = ",".join(i["contentDetails"]["videoId"] for i in pl.get("items", []))
+            if ids:
+                vd = _http_json("https://www.googleapis.com/youtube/v3/videos?" + urllib.parse.urlencode(
+                    {"part": "snippet,statistics", "id": ids, "key": key}))
+                for v in vd.get("items", []):
+                    out["recent"].append({"title": v["snippet"]["title"][:80], "views": int(v["statistics"].get("viewCount", 0)),
+                                          "likes": int(v["statistics"].get("likeCount", 0))})
+        except Exception:
+            pass
+    return out
+
+
+def fetch_tiktok(handle):
+    import re
+    h = handle.strip().lstrip("@")
+    req = urllib.request.Request("https://www.tiktok.com/@" + h, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
+    try:
+        html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise ValueError("Compte introuvable" if e.code == 404 else f"TikTok : erreur {e.code}")
+    m = re.search(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
+        raise ValueError("TikTok bloque la lecture (réessaie plus tard)")
+    scope = json.loads(m.group(1)).get("__DEFAULT_SCOPE__", {})
+    ui = scope.get("webapp.user-detail", {}).get("userInfo")
+    if not ui:
+        raise ValueError("Compte introuvable")
+    stt = ui.get("stats") or ui.get("statsV2") or {}
+    return {"name": ui.get("user", {}).get("nickname", h), "followers": int(stt.get("followerCount", 0)),
+            "likes": int(stt.get("heartCount", 0)), "videos": int(stt.get("videoCount", 0)), "recent": []}
+
+
+def _delta(hist, field, days, today):
+    cutoff = (datetime.date.fromisoformat(today) - datetime.timedelta(days=days)).isoformat()
+    older = [k for k in hist if k <= cutoff and hist[k].get(field) is not None]
+    cur = hist.get(today, {}).get(field)
+    if not older or cur is None:
+        return None
+    return cur - hist[max(older)][field]
+
+
+def stats_refresh():
+    with _stats_lock:
+        d = stats_load()
+        cfg = d.get("cfg", {})
+        cur, hist = {}, d.get("hist", {})
+        today = datetime.date.today().isoformat()
+        for a in cfg.get("accounts", []):
+            k = a["platform"] + ":" + a["handle"]
+            try:
+                r = fetch_youtube(a["handle"], cfg.get("ytkey", "")) if a["platform"] == "youtube" else fetch_tiktok(a["handle"])
+                r["ts"] = int(time.time())
+                h = hist.setdefault(k, {})
+                h[today] = {f: r.get(f) for f in ("followers", "views", "likes", "videos")}
+                for old in sorted(h)[:-70]:
+                    h.pop(old, None)
+                r["d1"] = _delta(h, "followers", 1, today)
+                r["d7"] = _delta(h, "followers", 7, today)
+                r["v7"] = _delta(h, "views", 7, today) if a["platform"] == "youtube" else _delta(h, "likes", 7, today)
+                cur[k] = r
+            except Exception as e:
+                old = d.get("cur", {}).get(k, {})
+                cur[k] = dict(old, error=str(e)[:120])
+        d["cur"], d["hist"] = cur, hist
+        stats_save(d)
+        return d
+
+
+def stats_report():
+    d = stats_load()
+    cfg = d.get("cfg", {})
+    items = []
+    for a in cfg.get("accounts", []):
+        k = a["platform"] + ":" + a["handle"]
+        it = dict(d.get("cur", {}).get(k, {}))
+        it.update({"platform": a["platform"], "handle": a["handle"]})
+        items.append(it)
+    return {"items": items, "haskey": bool(cfg.get("ytkey")), "accounts": cfg.get("accounts", [])}
+
+
+def stats_loop():
+    while True:
+        try:
+            if stats_load().get("cfg", {}).get("accounts"):
+                stats_refresh()
+        except Exception:
+            pass
+        time.sleep(3 * 3600)
+
+
+
 class WebHandler(BaseHTTPRequestHandler):
     # Connexion gardée ouverte entre deux touches (le téléphone évite la poignée de main à chaque appui)
     protocol_version = "HTTP/1.1"
@@ -995,6 +1141,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"version": None})
         if self.path == "/seen":
             return self._json(200, {"items": sorted(seen_load())})
+        if self.path == "/stats":
+            return self._json(200, stats_report())
         if self.path == "/list":
             return self._json(200, {"items": list_load()})
         if self.path == "/programs":
@@ -1084,6 +1232,24 @@ class WebHandler(BaseHTTPRequestHandler):
                         "notfound": "Fichier introuvable sur le PC (vérifie le chemin)", "nopath": "Chemin manquant"}
                 r = res.get("result")
                 return self._json(200, {"ok": r == "started", "message": msgs.get(r, str(r))})
+            if self.path in ("/stats/config", "/stats/refresh"):
+                if self.path == "/stats/config":
+                    accs = []
+                    for a in (data.get("accounts") or [])[:8]:
+                        pf, hd = str(a.get("platform", "")), str(a.get("handle", "")).strip().lstrip("@")[:60]
+                        if pf in ("youtube", "tiktok") and hd:
+                            accs.append({"platform": pf, "handle": ("@" + hd) if pf == "youtube" else hd})
+                    d = stats_load()
+                    cfg = d.setdefault("cfg", {})
+                    cfg["accounts"] = accs
+                    if str(data.get("ytkey", "")).strip():
+                        cfg["ytkey"] = str(data["ytkey"]).strip()
+                    stats_save(d)
+                try:
+                    stats_refresh()
+                except Exception as e:
+                    return self._json(500, {"message": f"Échec : {e}"})
+                return self._json(200, stats_report())
             if self.path == "/list":
                 items = data.get("items")
                 if not isinstance(items, list) or len(items) > 5000:
@@ -1197,6 +1363,7 @@ def main():
     else:
         threading.Thread(target=meter_loop, daemon=True).start()
         threading.Thread(target=sleep_loop, daemon=True).start()
+        threading.Thread(target=stats_loop, daemon=True).start()
         print(f"Interface sur http://0.0.0.0:{WEB_PORT}")
         ThreadingHTTPServer(("0.0.0.0", WEB_PORT), WebHandler).serve_forever()
 

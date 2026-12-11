@@ -331,6 +331,9 @@ class MainActivity : Activity() {
 
         col.addView(programs.view)
 
+        col.addView(section("Réseaux"))
+        col.addView(rowItem("Statistiques YouTube & TikTok", "Abonnés, vues et évolution de tes comptes", "›") { Stats.open(this, st) })
+
         col.addView(section("Minuteur"))
         sleepRow = rowItem("Minuteur d'arrêt", "Aucun minuteur", "›") { Sleep.open(this, st) { refreshSleep() } }
         col.addView(sleepRow)
