@@ -23,11 +23,6 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
-        <provider
-            android:name=".PhotoProvider"
-            android:authorities="com.example.wolremote.photo"
-            android:exported="false"
-            android:grantUriPermissions="true" />
         <service
             android:name=".WatchService"
             android:exported="false"

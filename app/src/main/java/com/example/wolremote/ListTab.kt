@@ -11,20 +11,21 @@ class ListTab(private val a: Activity, private val st: Settings) {
     val view = LinearLayout(a)
     val shop = ShopTab(a, st)
     val cal = CalTab(a, st)
+    val alc = AlcTab(a, st)
     private val chips = ArrayList<TextView>()
-    private var sel = (st.get("listSub").toIntOrNull() ?: 0).coerceIn(0, 1)
+    private var sel = (st.get("listSub").toIntOrNull() ?: 0).coerceIn(0, 2)
 
     init {
         view.orientation = LinearLayout.VERTICAL
         val seg = LinearLayout(a)
         seg.setPadding(a.dp(20), a.dp(16), a.dp(20), a.dp(0))
-        for ((i, l) in listOf("Achats", "Calories").withIndex()) {
+        for ((i, l) in listOf("Achats", "Calories", "Alcool").withIndex()) {
             val c = a.tv(l, 14f, Pal.MUTED)
             c.gravity = Gravity.CENTER
             c.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9))
             c.setOnClickListener { pick(i) }
             val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
-            lp.rightMargin = if (i == 0) a.dp(8) else 0
+            lp.rightMargin = if (i < 2) a.dp(8) else 0
             seg.addView(c, lp)
             chips.add(c)
         }
@@ -32,6 +33,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
         val frame = android.widget.FrameLayout(a)
         frame.addView(shop.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(cal.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(alc.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         view.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         pick(sel)
     }
@@ -41,6 +43,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
         st.put("listSub", i.toString())
         shop.view.visibility = if (i == 0) android.view.View.VISIBLE else android.view.View.GONE
         cal.view.visibility = if (i == 1) android.view.View.VISIBLE else android.view.View.GONE
+        alc.view.visibility = if (i == 2) android.view.View.VISIBLE else android.view.View.GONE
         for ((k, c) in chips.withIndex()) {
             c.setTextColor(if (k == i) Color.WHITE else Pal.MUTED)
             c.background = a.rounded(if (k == i) Pal.BLUE else Pal.CARD, 18, if (k == i) Pal.BLUE else Pal.BORDER)
@@ -48,6 +51,5 @@ class ListTab(private val a: Activity, private val st: Settings) {
         refresh()
     }
 
-    fun refresh() { if (sel == 0) shop.refresh() else cal.refresh() }
-    fun onResult(req: Int, res: Int, data: android.content.Intent?) = cal.onResult(req, res, data)
+    fun refresh() { when (sel) { 0 -> shop.refresh(); 1 -> cal.refresh(); else -> alc.refresh() } }
 }

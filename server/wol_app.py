@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 25
+VERSION = 26
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -944,14 +944,6 @@ refresh(); setInterval(refresh, 4000);
 
 # ---------- Suivi des calories (analyse photo / description par Claude, clé API stockée uniquement sur la tablette) ----------
 CAL_FILE = os.path.expanduser("~/wol_cal.json")
-CAL_PROMPT = ("Tu es nutritionniste. L'utilisateur envoie la photo d'un plat et/ou une description de ce qu'il a mangé ou bu. "
-              "Identifie chaque aliment, estime la portion (grammes, millilitres ou unités) et les valeurs nutritionnelles de cette portion. "
-              "Réponds UNIQUEMENT par un objet JSON, sans texte autour : "
-              '{"items":[{"name":"Poulet rôti","qty":"150 g","kcal":240,"p":35,"c":0,"f":10}],"note":"hypothèses en une phrase"}. '
-              "kcal est un entier ; p, c, f sont les grammes de protéines, glucides et lipides. Un élément par aliment visible ou cité. "
-              "Si rien n'est comestible ou identifiable, renvoie items vide et explique dans note.")
-
-
 def cal_load():
     try:
         with open(CAL_FILE, encoding="utf-8") as f:
@@ -979,40 +971,62 @@ def cal_report(date):
             "recent": [{"date": k, "kcal": v} for k, v in tot]}
 
 
-def cal_analyze(img_b64, text):
-    import re
-    key = cal_load().get("cfg", {}).get("key", "")
-    if not key:
-        raise ValueError("Clé API manquante : ouvre « Configurer » dans l'onglet Calories")
-    content = []
-    if img_b64:
-        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img_b64}})
-    content.append({"type": "text", "text": (text or "").strip() or "Analyse ce repas."})
-    payload = {"model": "claude-sonnet-5-5", "max_tokens": 1200, "system": CAL_PROMPT, "messages": [{"role": "user", "content": content}]}
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(), method="POST",
-                                 headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    try:
-        res = json.loads(urllib.request.urlopen(req, timeout=80).read())
-    except urllib.error.HTTPError as e:
-        try:
-            msg = json.loads(e.read()).get("error", {}).get("message", "")
-        except Exception:
-            msg = ""
-        raise ValueError({401: "Clé API refusée", 429: "Trop de demandes, réessaie dans un instant"}.get(e.code, f"Erreur de l'API ({e.code}) {msg}"[:160]))
-    txt = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
-    m = re.search(r"\{.*\}", txt, re.S)
-    if not m:
-        raise ValueError("Réponse illisible, réessaie")
-    out = json.loads(m.group(0))
-    items = []
-    for i in out.get("items", [])[:30]:
-        try:
-            items.append({"name": str(i.get("name", ""))[:80], "qty": str(i.get("qty", ""))[:40], "kcal": int(round(float(i.get("kcal", 0)))),
-                          "p": round(float(i.get("p", 0)), 1), "c": round(float(i.get("c", 0)), 1), "f": round(float(i.get("f", 0)), 1)})
-        except Exception:
+def cal_search(q):
+    """Recherche gratuite d'aliments dans Open Food Facts (valeurs pour 100 g)."""
+    import urllib.parse
+    url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
+        "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 20, "lc": "fr",
+        "fields": "product_name,brands,nutriments,serving_quantity"}))
+    req = urllib.request.Request(url, headers={"User-Agent": "MonPC-Wol/1.0 (usage personnel)"})
+    res = json.loads(urllib.request.urlopen(req, timeout=15).read())
+    out = []
+    for p in res.get("products", []):
+        n = p.get("nutriments", {})
+        name = (p.get("product_name") or "").strip()
+        kcal = n.get("energy-kcal_100g")
+        if kcal is None and n.get("energy_100g") is not None:
+            kcal = float(n["energy_100g"]) / 4.184
+        if not name or kcal is None:
             continue
-    return {"items": items, "note": str(out.get("note", ""))[:300]}
+        try:
+            serv = float(p.get("serving_quantity") or 0)
+        except Exception:
+            serv = 0
+        out.append({"name": name[:70], "brand": (p.get("brands") or "").split(",")[0][:30], "kcal": round(float(kcal)),
+                    "p": round(float(n.get("proteins_100g") or 0), 1), "c": round(float(n.get("carbohydrates_100g") or 0), 1),
+                    "f": round(float(n.get("fat_100g") or 0), 1), "serving": serv})
+        if len(out) >= 12:
+            break
+    return {"items": out}
 
+
+# ---------- Alcool : consommations et profil (le calcul de l'alcoolémie est fait dans l'appli) ----------
+ALC_FILE = os.path.expanduser("~/wol_alc.json")
+
+
+def alc_load():
+    try:
+        with open(ALC_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def alc_save(d):
+    tmp = ALC_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, ALC_FILE)
+
+
+def alc_report():
+    d = alc_load()
+    cut = (time.time() - 30 * 86400) * 1000
+    drinks = sorted((x for x in d.get("drinks", []) if x.get("ts", 0) >= cut), key=lambda x: x["ts"])
+    return {"profile": d.get("profile", {}), "drinks": drinks, "now": int(time.time() * 1000)}
 
 
 class WebHandler(BaseHTTPRequestHandler):
@@ -1080,9 +1094,17 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(200, json.loads(r.read()))
             except Exception:
                 return self._json(200, {"state": "unreachable"})
+        if self.path.startswith("/alc"):
+            return self._json(200, alc_report())
         if self.path.startswith("/cal"):
             import urllib.parse
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            u = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            if u.path == "/cal/search":
+                try:
+                    return self._json(200, cal_search((q.get("q") or [""])[0][:80]))
+                except Exception as e:
+                    return self._json(200, {"items": [], "error": "Recherche impossible : " + str(e)[:100]})
             date = (q.get("date") or [datetime.date.today().isoformat()])[0][:10]
             return self._json(200, cal_report(date))
         if self.path == "/docker/stack":
@@ -1241,21 +1263,30 @@ class WebHandler(BaseHTTPRequestHandler):
                 if res.get("result") == "notask":
                     return self._json(200, {"message": "Tâche écrans non installée sur le PC (voir AJOUTER_ECRANS.ps1)"})
                 return self._json(200, {"message": "Écrans éteints (ils se rallument au moindre mouvement de souris)"})
+            if self.path.startswith("/alc/"):
+                sub = self.path[5:]
+                d = alc_load()
+                if sub == "profile":
+                    d["profile"] = {"kg": max(30.0, min(250.0, float(data.get("kg", 75)))), "sex": "f" if data.get("sex") == "f" else "m"}
+                elif sub == "add":
+                    ts = int(data.get("ts") or time.time() * 1000)
+                    d.setdefault("drinks", []).append({"id": int(time.time() * 1000), "ts": ts, "name": str(data.get("name", ""))[:80],
+                                                       "ml": max(1, min(3000, int(data.get("ml", 0)))), "abv": max(0.0, min(96.0, float(data.get("abv", 0)))),
+                                                       "qty": max(1, min(30, int(data.get("qty", 1))))})
+                elif sub == "delete":
+                    d["drinks"] = [x for x in d.get("drinks", []) if x.get("id") != data.get("id")]
+                elif sub == "clear":
+                    d["drinks"] = []
+                else:
+                    return self._json(404, {"message": "inconnu"})
+                alc_save(d)
+                return self._json(200, alc_report())
             if self.path.startswith("/cal/"):
                 sub = self.path[5:]
-                if sub == "analyze":
-                    try:
-                        return self._json(200, cal_analyze(str(data.get("image", "")), str(data.get("text", ""))))
-                    except ValueError as e:
-                        return self._json(200, {"error": str(e)})
-                    except Exception as e:
-                        return self._json(200, {"error": "Analyse impossible : " + str(e)[:120]})
                 d = cal_load()
                 date = str(data.get("date", datetime.date.today().isoformat()))[:10]
                 if sub == "config":
                     cfg = d.setdefault("cfg", {})
-                    if str(data.get("key", "")).strip():
-                        cfg["key"] = str(data["key"]).strip()
                     if data.get("goal"):
                         cfg["goal"] = max(500, min(10000, int(data["goal"])))
                 elif sub == "save":
