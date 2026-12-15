@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 33
+VERSION = 34
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -649,7 +649,12 @@ def sleep_loop():
 power_state = {"ok": False, "online": False}
 energy = {"days": {}}
 _lock = threading.Lock()
-_last_alert = {}
+ALERT_FILE = os.path.expanduser("~/wol_alerts.json")
+try:
+    with open(ALERT_FILE, encoding="utf-8") as _f:
+        _last_alert = {k: float(v) for k, v in json.load(_f).items()}
+except Exception:
+    _last_alert = {}
 _hot = {"cpu": 0, "gpu": 0}
 vacation = os.path.exists(VAC_FILE)
 GROUPS = {"Temperatures", "Load", "Powers", "Clocks", "Voltages", "Fans", "Data", "Throughput", "Factors", "Levels", "Controls"}
@@ -664,6 +669,11 @@ def notify(kind, title, msg, tags="warning", cooldown=None):
     if now - _last_alert.get(kind, 0) < (ALERT_COOLDOWN if cooldown is None else cooldown):
         return
     _last_alert[kind] = now
+    try:   # mémorisé sur disque : un redémarrage de la tablette ne redéclenche plus les mêmes alertes
+        with open(ALERT_FILE, "w", encoding="utf-8") as _f:
+            json.dump(_last_alert, _f)
+    except Exception:
+        pass
 
     def _send():
         try:
@@ -714,14 +724,15 @@ def read_sensors():
         gpu = max(w for t, w in gp)
     if cpu is None and gpu is None:
         raise ValueError("aucun capteur de puissance")
-    cts = [_num(v, "°C") for h, g, t, v in out if cpu_hw(h) and g == "Temperatures" and "distance" not in t.lower() and "tjmax" not in t.lower()]
+    thr = lambda t: any(k in t.lower() for k in ("warning", "critical", "limit", "tjmax", "distance"))   # seuils du constructeur, pas des mesures
+    cts = [_num(v, "°C") for h, g, t, v in out if cpu_hw(h) and g == "Temperatures" and not thr(t)]
     cts = [x for x in cts if x is not None]
-    gts = [_num(v, "°C") for h, g, t, v in out if gpu_hw(h) and g == "Temperatures"]
+    gts = [_num(v, "°C") for h, g, t, v in out if gpu_hw(h) and g == "Temperatures" and not thr(t)]
     gts = [x for x in gts if x is not None]
     disks = [(h, _num(v, "%")) for h, g, t, v in out if g == "Load" and t == "Used Space" and _num(v, "%") is not None]
     drives = []
     for n in sorted({h for h, _ in disks}):
-        ts = [x for x in (_num(v, "°C") for h, g, t, v in out if h == n and g == "Temperatures") if x is not None]
+        ts = [x for x in (_num(v, "°C") for h, g, t, v in out if h == n and g == "Temperatures" and not thr(t)) if x is not None]
         life = None
         for h, g, t, v in out:
             x = _num(v, "%") if (h == n and g == "Levels") else None
