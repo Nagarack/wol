@@ -19,12 +19,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 31
+VERSION = 32
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1000,7 +1001,6 @@ def cal_report(date):
 
 def alc_search(q):
     """Recherche de boissons alcoolisées par marque dans Open Food Facts (degré et calories pour 100 ml)."""
-    import urllib.parse
     url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
         "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 40, "lc": "fr",
         "fields": "product_name,brands,nutriments"}))
@@ -1032,7 +1032,6 @@ def alc_search(q):
 
 def cal_search(q):
     """Recherche gratuite d'aliments dans Open Food Facts (valeurs pour 100 g)."""
-    import urllib.parse
     url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
         "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 20, "lc": "fr",
         "fields": "product_name,brands,nutriments,serving_quantity"}))
@@ -1364,7 +1363,6 @@ class WebHandler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(200, {"state": "unreachable"})
         if self.path.startswith("/alc/search"):
-            import urllib.parse
             qq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try:
                 return self._json(200, alc_search((qq.get("q") or [""])[0][:80]))
@@ -1375,7 +1373,6 @@ class WebHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/weight"):
             return self._json(200, weight_report())
         if self.path.startswith("/cal"):
-            import urllib.parse
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
             if u.path == "/cal/parse":
