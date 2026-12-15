@@ -150,6 +150,50 @@ class WeightTab(private val a: Activity, private val st: Settings) {
             body.addView(chart, LinearLayout.LayoutParams(MATCH, a.dp(170)))
         }
 
+        if (ents.size >= 2) {
+            // Variation par semaine sur les 8 dernières semaines : barre verte = perte, orange = prise
+            val day = 86400000L
+            val times = ents.map { iso.parse(it.str("date"))!!.time }
+            fun wAt(t: Long): Double? { var r: Double? = null; for (i in ents.indices) if (times[i] <= t) r = ents[i].optDouble("kg"); return r }
+            val cal0 = Calendar.getInstance(); cal0.set(Calendar.HOUR_OF_DAY, 23); cal0.set(Calendar.MINUTE, 59)
+            val endNow = cal0.timeInMillis
+            val ends = (0..8).map { endNow - (8 - it) * 7 * day }
+            val weeks = (1..8).map { k ->
+                val w0 = wAt(ends[k - 1]); val w1 = wAt(ends[k])
+                Pair(ends[k], if (w0 != null && w1 != null) w0 - w1 else null)
+            }
+            if (weeks.any { it.second != null }) {
+                val bars = object : View(a) {
+                    override fun onDraw(c: Canvas) {
+                        val w = width.toFloat(); val h = height.toFloat()
+                        val top = a.dp(16).toFloat(); val bot = a.dp(16).toFloat()
+                        val mid = top + (h - top - bot) / 2f
+                        val mx = Math.max(0.5, weeks.mapNotNull { it.second }.maxOf { Math.abs(it) })
+                        val txt = Paint(Paint.ANTI_ALIAS_FLAG); txt.color = Pal.MUTED; txt.textSize = a.dp(10).toFloat(); txt.textAlign = Paint.Align.CENTER
+                        val line = Paint(); line.color = Pal.BORDER; line.strokeWidth = a.dp(1).toFloat()
+                        c.drawLine(0f, mid, w, mid, line)
+                        val slot = w / weeks.size
+                        val fmtD = SimpleDateFormat("d/MM", Locale.FRANCE)
+                        for ((i, wk) in weeks.withIndex()) {
+                            val cx = slot * i + slot / 2
+                            c.drawText(fmtD.format(Date(wk.first)), cx, h - a.dp(3), txt)
+                            val v = wk.second ?: continue
+                            val half = (h - top - bot) / 2f
+                            val len = (Math.abs(v) / mx * half).toFloat().coerceAtLeast(a.dp(2).toFloat())
+                            val p = Paint(Paint.ANTI_ALIAS_FLAG); p.color = if (v >= 0) Pal.GREEN else Pal.AMBER
+                            val bw = slot * 0.55f
+                            if (v >= 0) c.drawRoundRect(cx - bw / 2, mid - len, cx + bw / 2, mid, a.dp(4).toFloat(), a.dp(4).toFloat(), p)
+                            else c.drawRoundRect(cx - bw / 2, mid, cx + bw / 2, mid + len, a.dp(4).toFloat(), a.dp(4).toFloat(), p)
+                            val lbl = (if (v >= 0) "−" else "+") + String.format(Locale.FRANCE, "%.1f", Math.abs(v))
+                            c.drawText(lbl, cx, if (v >= 0) mid - len - a.dp(3) else mid + len + a.dp(11), txt)
+                        }
+                    }
+                }
+                body.addView(a.section("Perte par semaine (kg)"))
+                body.addView(bars, LinearLayout.LayoutParams(MATCH, a.dp(150)))
+            }
+        }
+
         body.addView(a.btn("Peser aujourd'hui", Pal.BLUE, 52) { weigh() })
         body.addView(a.btn2("Mon objectif et mon profil", Pal.FG, 48) { profile() })
 

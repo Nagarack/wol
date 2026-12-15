@@ -191,7 +191,7 @@ class AlcTab(private val a: Activity, private val st: Settings) {
         if (recent.isEmpty()) body.addView(a.asCard(a.tv("Aucun verre dans les dernières 24 h.", 14f, Pal.MUTED)))
         for (o in recent) {
             val q = o.optInt("qty", 1)
-            val sub = clock.format(Date(o.optLong("ts"))) + " · " + (if (q > 1) "$q × " else "") + fmtCl(o.optInt("ml")) + " à " + fmtAbv(o.optDouble("abv")) + (if (o.optInt("kcal") > 0) " · " + (o.optInt("kcal")) + " kcal" else "")
+            val sub = clock.format(Date(o.optLong("ts"))) + " · " + (if (q > 1) "$q × " else "") + fmtCl(o.optInt("ml")) + " à " + fmtAbv(o.optDouble("abv"))
             body.addView(a.rowItem(o.str("name"), sub, "✕") {
                 a.dialogBuilder().setMessage("Supprimer « " + o.str("name") + " » de " + clock.format(Date(o.optLong("ts"))) + " ?")
                     .setPositiveButton("Supprimer") { _, _ -> post("/alc/delete", JSONObject().put("id", o.optLong("id"))) { ok -> if (ok) onChanged?.invoke() } }
@@ -326,7 +326,7 @@ class AlcTab(private val a: Activity, private val st: Settings) {
 
     private fun finish(d: Dr, ml: Int, fmtLabel: String) {
         val b = LinearLayout(a); b.orientation = LinearLayout.VERTICAL; b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0)
-        b.addView(a.tv(d.name + " · " + fmtLabel + String.format(Locale.FRANCE, " · %.1f g d'alcool · %d kcal", ml * d.abv / 100.0 * 0.8, kcalOf(ml, 1, d.abv, d.res)), 13f, Pal.MUTED))
+        b.addView(a.tv(d.name + " · " + fmtLabel + String.format(Locale.FRANCE, " · %.1f g d'alcool", ml * d.abv / 100.0 * 0.8), 13f, Pal.MUTED))
         val q = a.field("Nombre de verres identiques", "1", InputType.TYPE_CLASS_NUMBER)
         b.addView(q)
         b.addView(a.tv("Bu :", 14f, Pal.FG).also { it.setPadding(0, a.dp(10), 0, 0) })
