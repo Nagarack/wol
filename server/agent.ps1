@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 36
+$agentVersion = 37
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -230,7 +230,7 @@ function Get-ComposeDir {
 }
 $ctlJob = {
     param($docker, $dir, $action, $file)
-    function C($s, $m) { (@{ state = $s; action = $action; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $file -Encoding UTF8 }
+    function C($s, $m) { (@{ state = $s; action = $action; msg = $m; ts = [int]((Get-Date -UFormat %s) -replace '[.,].*$','') } | ConvertTo-Json -Compress) | Set-Content $file -Encoding UTF8 }
     try {
         Set-Location $dir
         C "running" ""
@@ -243,7 +243,7 @@ $ctlJob = {
 $dockerFix = @'
 param($Dir, $Mode = "engine", $Mem = 8)
 $log = "C:\wol\docker_ctl.json"
-function C($s, $m) { (@{ state = $s; action = $Mode; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $log -Encoding UTF8 }
+function C($s, $m) { (@{ state = $s; action = $Mode; msg = $m; ts = [int]((Get-Date -UFormat %s) -replace '[.,].*$','') } | ConvertTo-Json -Compress) | Set-Content $log -Encoding UTF8 }
 $docker = "C:\Program Files\Docker\Docker\resources\bin\docker.exe"
 function Stop-DockerEngine {
     Get-Process -Name "Docker Desktop","com.docker.backend","com.docker.proxy","com.docker.build","docker-agent" -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -345,7 +345,7 @@ while ($l.IsListening) {
             elseif ($path -eq "/self-update") {
                 try {
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    $new = (Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/Nagarack/wol/main/server/agent.ps1?t=$([int](Get-Date -UFormat %s))" -TimeoutSec 30).Content
+                    $new = (Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/Nagarack/wol/main/server/agent.ps1?t=$([int]((Get-Date -UFormat %s) -replace '[.,].*$',''))" -TimeoutSec 30).Content
                     $tmp = "C:\wol\agent.ps1.new"
                     Set-Content -Path $tmp -Value $new -Encoding UTF8
                     $perr = $null
@@ -369,7 +369,7 @@ while ($l.IsListening) {
                 $act = if ($body) { [string]$body.action } else { "" }
                 $cur = $null
                 if (Test-Path $dctl) { try { $cur = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
-                $stale = $cur -and $cur.state -eq "running" -and ([int](Get-Date -UFormat %s) - [int]$cur.ts) -lt 600
+                $stale = $cur -and $cur.state -eq "running" -and ([int]((Get-Date -UFormat %s) -replace '[.,].*$','') - [int]$cur.ts) -lt 600
                 if ($act -notin @("pause","resume","restart","engine","deeppause","deepresume","wslconfig")) { $text = '{"result":"bad"}' }
                 elseif ($stale) { $text = '{"result":"busy"}' }
                 else {
@@ -388,7 +388,7 @@ while ($l.IsListening) {
                             $p2 = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
                             $s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(15))
                             Register-ScheduledTask -TaskName "WOL Docker" -Action $a2 -Principal $p2 -Settings $s2 | Out-Null
-                            (@{ state = "running"; action = $act; msg = "Lancement"; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $dctl -Encoding UTF8
+                            (@{ state = "running"; action = $act; msg = "Lancement"; ts = [int]((Get-Date -UFormat %s) -replace '[.,].*$','') } | ConvertTo-Json -Compress) | Set-Content $dctl -Encoding UTF8
                             Start-ScheduledTask -TaskName "WOL Docker"
                             $text = '{"result":"started"}'
                         }
