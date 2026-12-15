@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 35
+$agentVersion = 36
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -241,24 +241,62 @@ $ctlJob = {
     } catch { C "error" $_.Exception.Message }
 }
 $dockerFix = @'
-param($Dir)
+param($Dir, $Mode = "engine", $Mem = 8)
 $log = "C:\wol\docker_ctl.json"
-function C($s, $m) { (@{ state = $s; action = "engine"; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $log -Encoding UTF8 }
-try {
-    C "running" "Arret de Docker"
-    Get-Process -Name "Docker Desktop","com.docker.backend","com.docker.proxy" -ErrorAction SilentlyContinue | Stop-Process -Force
+function C($s, $m) { (@{ state = $s; action = $Mode; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $log -Encoding UTF8 }
+$docker = "C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+function Stop-DockerEngine {
+    Get-Process -Name "Docker Desktop","com.docker.backend","com.docker.proxy","com.docker.build","docker-agent" -ErrorAction SilentlyContinue | Stop-Process -Force
     & wsl.exe --shutdown
-    Start-Sleep -Seconds 5
-    C "running" "Demarrage de Docker"
+    Start-Sleep -Seconds 4
+}
+function Start-DockerEngine {
     Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
-    $docker = "C:\Program Files\Docker\Docker\resources\bin\docker.exe"
     $end = (Get-Date).AddMinutes(4); $ok = $false
     while ((Get-Date) -lt $end -and -not $ok) { Start-Sleep -Seconds 5; $null = & $docker info 2>$null; if ($LASTEXITCODE -eq 0) { $ok = $true } }
-    if (-not $ok) { C "error" "Docker n'a pas redemarre"; exit }
-    C "running" "Demarrage des conteneurs"
-    Set-Location $Dir
-    & $docker compose up -d 2>&1 | Out-Null
-    C "done" ""
+    return $ok
+}
+try {
+    if ($Mode -eq "engine") {
+        C "running" "Arret de Docker"; Stop-DockerEngine
+        C "running" "Demarrage de Docker"
+        if (-not (Start-DockerEngine)) { C "error" "Docker n'a pas redemarre"; exit }
+        C "running" "Demarrage des conteneurs"; Set-Location $Dir; & $docker compose up -d 2>&1 | Out-Null
+        C "done" ""
+    }
+    elseif ($Mode -eq "deeppause") {
+        C "running" "Arret des conteneurs"
+        $j = Start-Job -ScriptBlock { param($d, $dir) Set-Location $dir; & $d compose stop 2>&1 | Out-Null } -ArgumentList $docker, $Dir
+        $null = Wait-Job $j -Timeout 90
+        Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue
+        C "running" "Arret de Docker et liberation de la memoire"; Stop-DockerEngine
+        C "done" ""
+    }
+    elseif ($Mode -eq "deepresume") {
+        C "running" "Demarrage de Docker"
+        if (-not (Start-DockerEngine)) { C "error" "Docker n'a pas demarre"; exit }
+        C "running" "Demarrage des conteneurs"; Set-Location $Dir; & $docker compose up -d 2>&1 | Out-Null
+        C "done" ""
+    }
+    elseif ($Mode -eq "wslconfig") {
+        $f = Join-Path $env:USERPROFILE ".wslconfig"
+        $cfg = [ordered]@{}; $sec = ""
+        if (Test-Path $f) {
+            Copy-Item $f ($f + ".bak") -Force
+            foreach ($ln in (Get-Content $f)) {
+                $t = $ln.Trim()
+                if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; if (-not $cfg.Contains($sec)) { $cfg[$sec] = [ordered]@{} } }
+                elseif ($sec -and $t -match '^([^#;=\s][^=]*)=(.*)$') { $cfg[$sec][$matches[1].Trim()] = $matches[2].Trim() }
+            }
+        }
+        if (-not $cfg.Contains("wsl2")) { $cfg["wsl2"] = [ordered]@{} }
+        if (-not $cfg.Contains("experimental")) { $cfg["experimental"] = [ordered]@{} }
+        $cfg["wsl2"]["memory"] = "$($Mem)GB"
+        $cfg["experimental"]["autoMemoryReclaim"] = "gradual"
+        $out = foreach ($sn in $cfg.Keys) { "[$sn]"; foreach ($k in $cfg[$sn].Keys) { "$k=" + $cfg[$sn][$k] }; "" }
+        Set-Content -Path $f -Value $out -Encoding ASCII
+        C "done" "Memoire limitee a $($Mem) Go, appliquee au prochain demarrage de Docker"
+    }
 } catch { C "error" $_.Exception.Message }
 '@
 
@@ -332,23 +370,25 @@ while ($l.IsListening) {
                 $cur = $null
                 if (Test-Path $dctl) { try { $cur = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
                 $stale = $cur -and $cur.state -eq "running" -and ([int](Get-Date -UFormat %s) - [int]$cur.ts) -lt 600
-                if ($act -notin @("pause","resume","restart","engine")) { $text = '{"result":"bad"}' }
+                if ($act -notin @("pause","resume","restart","engine","deeppause","deepresume","wslconfig")) { $text = '{"result":"bad"}' }
                 elseif ($stale) { $text = '{"result":"busy"}' }
                 else {
                     $dir = Get-ComposeDir
                     if (-not $dir) { $text = '{"result":"nodir"}' }
-                    elseif ($act -eq "engine") {
+                    elseif ($act -in @("engine","deeppause","deepresume","wslconfig")) {
+                        $mem = 8
+                        if ($body -and $body.mem) { $mem = [Math]::Max(2, [Math]::Min(28, [int]$body.mem)) }
                         $user = (Get-CimInstance Win32_ComputerSystem).UserName
                         if (-not $user) { $text = '{"result":"nosession"}' }
                         else {
                             if (-not (Test-Path "C:\wol")) { New-Item -ItemType Directory -Path "C:\wol" | Out-Null }
                             Set-Content -Path "C:\wol\dockerfix.ps1" -Value $dockerFix -Encoding UTF8
                             Unregister-ScheduledTask -TaskName "WOL Docker" -Confirm:$false -ErrorAction SilentlyContinue
-                            $a2 = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\wol\dockerfix.ps1" -Dir "' + $dir + '"')
+                            $a2 = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\wol\dockerfix.ps1" -Dir "' + $dir + '" -Mode ' + $act + ' -Mem ' + $mem)
                             $p2 = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
                             $s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(15))
                             Register-ScheduledTask -TaskName "WOL Docker" -Action $a2 -Principal $p2 -Settings $s2 | Out-Null
-                            (@{ state = "running"; action = "engine"; msg = "Lancement"; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $dctl -Encoding UTF8
+                            (@{ state = "running"; action = $act; msg = "Lancement"; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $dctl -Encoding UTF8
                             Start-ScheduledTask -TaskName "WOL Docker"
                             $text = '{"result":"started"}'
                         }

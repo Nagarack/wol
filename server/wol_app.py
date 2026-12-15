@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 35
+VERSION = 36
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1968,7 +1968,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 return self._json(200, cal_report(date))
             if self.path == "/docker/ctl":
                 act = str(data.get("action", ""))
-                body_ = json.dumps({"action": act}).encode()
+                body_ = json.dumps({"action": act, "mem": int(data.get("mem") or 8)}).encode()
                 req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/docker/ctl", data=body_, method="POST",
                                              headers={"X-Secret": SECRET, "Content-Type": "application/json"})
                 try:

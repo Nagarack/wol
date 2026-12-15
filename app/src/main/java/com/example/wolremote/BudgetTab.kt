@@ -182,7 +182,7 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
             .setPositiveButton("Enregistrer") { _, _ ->
                 val v = f.text.toString().trim()
                 if (v.isEmpty()) return@setPositiveButton
-                post("/budget/balance", JSONObject().put("acct", acct).put("amount", v)) { r -> if (r == null) Toast.makeText(a, "Tablette injoignable ou pas à jour (v35)", Toast.LENGTH_LONG).show() }
+                post("/budget/balance", JSONObject().put("acct", acct).put("amount", v)) { r -> if (r == null) Toast.makeText(a, "Tablette injoignable ou pas à jour (v36)", Toast.LENGTH_LONG).show() }
             }.setNegativeButton("Annuler", null).show()
     }
 
@@ -250,7 +250,7 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
 
     private fun sendImport(text: String, acct: String) {
         post("/budget/import", JSONObject().put("text", text).put("acct", acct), 90000) { r ->
-            if (r == null) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v35)", Toast.LENGTH_LONG).show(); return@post }
+            if (r == null) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v36)", Toast.LENGTH_LONG).show(); return@post }
             if (r.has("error")) { a.dialogBuilder().setMessage(r.optString("error")).setPositiveButton("OK", null).show(); return@post }
             val im = r.optJSONObject("import")
             val read = im?.optInt("read") ?: 0
