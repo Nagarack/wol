@@ -24,7 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 29
+VERSION = 30
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -963,15 +963,71 @@ def cal_save(d):
     os.replace(tmp, CAL_FILE)
 
 
+def alc_day_items(date):
+    """Boissons alcoolisées du jour, présentées comme des lignes de calories (liées à l'onglet Alcool)."""
+    out = []
+    for x in alc_load().get("drinks", []):
+        try:
+            if datetime.date.fromtimestamp(x.get("ts", 0) / 1000.0).isoformat() != date:
+                continue
+        except Exception:
+            continue
+        q = int(x.get("qty", 1))
+        k = int(x.get("kcal") or round(x.get("ml", 0) * q * x.get("abv", 0) * 0.8 * 7 / 100.0))
+        out.append({"id": 10 ** 13 + int(x.get("id", 0)), "alc": True, "alcId": x.get("id"), "name": x.get("name", ""),
+                    "qty": (str(q) + " × " if q > 1 else "") + ("%g" % (x.get("ml", 0) / 10.0)) + " cl · " + ("%g" % x.get("abv", 0)) + " %",
+                    "kcal": k, "p": 0.0, "c": 0.0, "f": 0.0})
+    return out
+
+
 def cal_report(date):
     d = cal_load()
     cfg = d.get("cfg", {})
     days = d.get("days", {})
-    tot = sorted((k, int(sum(i.get("kcal", 0) for i in v))) for k, v in days.items())[-14:]
+    byday = {k: int(sum(i.get("kcal", 0) for i in v)) for k, v in days.items()}
+    for x in alc_load().get("drinks", []):
+        try:
+            k = datetime.date.fromtimestamp(x.get("ts", 0) / 1000.0).isoformat()
+        except Exception:
+            continue
+        byday[k] = byday.get(k, 0) + int(x.get("kcal") or round(x.get("ml", 0) * x.get("qty", 1) * x.get("abv", 0) * 0.8 * 7 / 100.0))
+    tot = sorted(byday.items())[-14:]
     plan = weight_plan()
     goal = plan["goal"] if plan else int(cfg.get("goal", 2000))
-    return {"date": date, "items": days.get(date, []), "goal": goal, "auto": bool(plan), "plan": plan,
+    return {"date": date, "items": days.get(date, []) + alc_day_items(date), "goal": goal, "auto": bool(plan), "plan": plan,
             "recent": [{"date": k, "kcal": v} for k, v in tot]}
+
+
+def alc_search(q):
+    """Recherche de boissons alcoolisées par marque dans Open Food Facts (degré et calories pour 100 ml)."""
+    import urllib.parse
+    url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
+        "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 40, "lc": "fr",
+        "fields": "product_name,brands,nutriments"}))
+    req = urllib.request.Request(url, headers={"User-Agent": "MonPC-Wol/1.0 (usage personnel)"})
+    res = json.loads(urllib.request.urlopen(req, timeout=15).read())
+    out, seen = [], set()
+    for p in res.get("products", []):
+        n = p.get("nutriments", {})
+        name = (p.get("product_name") or "").strip()
+        try:
+            abv = float(n.get("alcohol_100g") or n.get("alcohol_value") or 0)
+        except Exception:
+            abv = 0
+        if not name or abv <= 0 or abv > 96:
+            continue
+        brand = (p.get("brands") or "").split(",")[0].strip()[:30]
+        key = (name.lower(), brand.lower(), round(abv, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        kcal = n.get("energy-kcal_100g")
+        if kcal is None and n.get("energy_100g") is not None:
+            kcal = float(n["energy_100g"]) / 4.184
+        out.append({"name": name[:60], "brand": brand, "abv": round(abv, 1), "kcal": round(float(kcal)) if kcal is not None else None})
+        if len(out) >= 15:
+            break
+    return {"items": out}
 
 
 def cal_search(q):
@@ -1307,6 +1363,13 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(200, json.loads(r.read()))
             except Exception:
                 return self._json(200, {"state": "unreachable"})
+        if self.path.startswith("/alc/search"):
+            import urllib.parse
+            qq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                return self._json(200, alc_search((qq.get("q") or [""])[0][:80]))
+            except Exception as e:
+                return self._json(200, {"items": [], "error": "Recherche impossible : " + str(e)[:100]})
         if self.path.startswith("/alc"):
             return self._json(200, alc_report())
         if self.path.startswith("/weight"):
@@ -1489,7 +1552,8 @@ class WebHandler(BaseHTTPRequestHandler):
                     ts = int(data.get("ts") or time.time() * 1000)
                     d.setdefault("drinks", []).append({"id": int(time.time() * 1000), "ts": ts, "name": str(data.get("name", ""))[:80],
                                                        "ml": max(1, min(3000, int(data.get("ml", 0)))), "abv": max(0.0, min(96.0, float(data.get("abv", 0)))),
-                                                       "qty": max(1, min(30, int(data.get("qty", 1))))})
+                                                       "qty": max(1, min(30, int(data.get("qty", 1)))),
+                                                       "kcal": max(0, min(20000, int(data.get("kcal", 0))))})
                 elif sub == "delete":
                     d["drinks"] = [x for x in d.get("drinks", []) if x.get("id") != data.get("id")]
                 elif sub == "clear":

@@ -13,6 +13,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
     val cal = CalTab(a, st)
     val alc = AlcTab(a, st)
     val wt = WeightTab(a, st)
+    init { cal.alc = alc; alc.onChanged = { cal.refresh() } }
     private val chips = ArrayList<TextView>()
     private var sel = (st.get("listSub").toIntOrNull() ?: 0).coerceIn(0, 3)
 

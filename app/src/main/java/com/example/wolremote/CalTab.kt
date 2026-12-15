@@ -16,6 +16,7 @@ import kotlin.concurrent.thread
 
 // Suivi des calories, gratuit : recherche d'aliments (Open Food Facts, valeurs pour 100 g) ou saisie manuelle.
 class CalTab(private val a: Activity, private val st: Settings) {
+    var alc: AlcTab? = null
     val view = TouchScroll(a)
     private val col = LinearLayout(a)
     private val body = LinearLayout(a)
@@ -96,16 +97,19 @@ class CalTab(private val a: Activity, private val st: Settings) {
         add.addView(a.btn2("Rechercher", Pal.FG, 52) { search() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.rightMargin = a.dp(4) })
         add.addView(a.btn2("Saisie manuelle", Pal.FG, 52) { manual() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.leftMargin = a.dp(4) })
         body.addView(add)
+        body.addView(a.btn2("Ajouter une boisson alcoolisée", Pal.AMBER, 48) { alc?.addDrink() })
 
         body.addView(a.section("Repas du jour"))
         if (items.length() == 0) body.addView(a.asCard(a.tv("Rien d'enregistré. Touche « Décrire mon repas » (ex : 2 œufs, 150 g de riz, 1 pomme), ou recherche un aliment, ou saisis-le à la main.", 14f, Pal.MUTED)))
         for (i in 0 until items.length()) {
             val o = items.getJSONObject(i)
-            val sub = o.str("qty") + (if (o.str("qty").isNotEmpty()) " · " else "") + "P " + fmt(o.optDouble("p")) + " · G " + fmt(o.optDouble("c")) + " · L " + fmt(o.optDouble("f"))
+            val isAlc = o.optBoolean("alc")
+            val sub = if (isAlc) "Alcool · " + o.str("qty") else o.str("qty") + (if (o.str("qty").isNotEmpty()) " · " else "") + "P " + fmt(o.optDouble("p")) + " · G " + fmt(o.optDouble("c")) + " · L " + fmt(o.optDouble("f"))
             body.addView(a.rowItem(o.str("name"), sub, o.optInt("kcal").toString() + " kcal") {
                 a.dialogBuilder().setMessage("Supprimer « " + o.str("name") + " » ?")
                     .setPositiveButton("Supprimer") { _, _ ->
-                        post("/cal/delete", JSONObject().put("date", dateStr()).put("id", o.optLong("id"))) { r -> if (r != null) { data = r; render() } }
+                        if (isAlc) post("/alc/delete", JSONObject().put("id", o.optLong("alcId"))) { refresh() }
+                        else post("/cal/delete", JSONObject().put("date", dateStr()).put("id", o.optLong("id"))) { r -> if (r != null) { data = r; render() } }
                     }.setNegativeButton("Annuler", null).show()
             })
         }
@@ -208,7 +212,7 @@ class CalTab(private val a: Activity, private val st: Settings) {
         thread {
             val r = try { Net.call("GET", st.tablet() + "/cal/parse?q=" + Net.enc(text), timeout = 10000) } catch (e: Exception) { null }
             a.runOnUiThread {
-                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v29)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v30)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 val o = JSONObject(r.body)
                 val arr = o.optJSONArray("items") ?: JSONArray()
                 val unk = o.optJSONArray("unknown") ?: JSONArray()

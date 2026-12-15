@@ -31,7 +31,23 @@ class AlcTab(private val a: Activity, private val st: Settings) {
     }
 
     private class Fmt(val label: String, val ml: Int)
-    private class Dr(val name: String, val abv: Double, val fmts: List<Fmt>)
+    private class Dr(val name: String, val abv: Double, val fmts: List<Fmt>, val res: Double = -1.0)
+    var onChanged: (() -> Unit)? = null
+
+    // Calories hors alcool (sucres, glucides) pour 100 ml ; l'alcool compte 7 kcal par gramme
+    private fun resFor(cat: String, n: String): Double = when (cat) {
+        "Bière" -> 14.0
+        "Vin" -> 15.0
+        "Champagne / mousseux" -> 12.0
+        "Cidre" -> 20.0
+        "Pastis" -> 8.0
+        "Spiritueux" -> if (n.startsWith("Jäger")) 80.0 else 0.0
+        "Apéritif / liqueur" -> when { n.startsWith("Porto") -> 40.0; n.startsWith("Martini") -> 55.0; n.startsWith("Get") -> 150.0; n.startsWith("Crème") -> 235.0; n.startsWith("Limoncello") -> 120.0; n.startsWith("Kir") -> 30.0; else -> 50.0 }
+        "Cocktail" -> when { n.startsWith("Spritz") -> 30.0; n.startsWith("Mojito") -> 45.0; n.startsWith("Gin") -> 15.0; n.startsWith("Margarita") -> 55.0; n.startsWith("Long") -> 40.0; else -> 30.0 }
+        else -> 0.0
+    }
+    private fun kcalOf(ml: Int, qty: Int, abv: Double, res: Double) = Math.round(ml * qty * (abv * 0.8 * 7 / 100.0 + res / 100.0)).toInt()
+    private val genericFmts = listOf(Fmt("Verre (12 cl)", 120), Fmt("Demi (25 cl)", 250), Fmt("Pinte (50 cl)", 500), Fmt("Bouteille / canette (33 cl)", 330), Fmt("Bouteille (75 cl)", 750), Fmt("Dose de bar (4 cl)", 40), Fmt("Shot (3 cl)", 30))
 
     private val beerFmts = listOf(Fmt("Demi (25 cl)", 250), Fmt("Pinte (50 cl)", 500), Fmt("Galopin (12,5 cl)", 125), Fmt("Bouteille / canette 33 cl", 330), Fmt("Bouteille 50 cl", 500), Fmt("Bouteille 75 cl", 750))
     private val wineFmts = listOf(Fmt("Verre (12 cl)", 120), Fmt("Petit verre (10 cl)", 100), Fmt("Grand verre (15 cl)", 150), Fmt("Bouteille (75 cl)", 750))
@@ -175,10 +191,10 @@ class AlcTab(private val a: Activity, private val st: Settings) {
         if (recent.isEmpty()) body.addView(a.asCard(a.tv("Aucun verre dans les dernières 24 h.", 14f, Pal.MUTED)))
         for (o in recent) {
             val q = o.optInt("qty", 1)
-            val sub = clock.format(Date(o.optLong("ts"))) + " · " + (if (q > 1) "$q × " else "") + fmtCl(o.optInt("ml")) + " à " + fmtAbv(o.optDouble("abv"))
+            val sub = clock.format(Date(o.optLong("ts"))) + " · " + (if (q > 1) "$q × " else "") + fmtCl(o.optInt("ml")) + " à " + fmtAbv(o.optDouble("abv")) + (if (o.optInt("kcal") > 0) " · " + (o.optInt("kcal")) + " kcal" else "")
             body.addView(a.rowItem(o.str("name"), sub, "✕") {
                 a.dialogBuilder().setMessage("Supprimer « " + o.str("name") + " » de " + clock.format(Date(o.optLong("ts"))) + " ?")
-                    .setPositiveButton("Supprimer") { _, _ -> post("/alc/delete", JSONObject().put("id", o.optLong("id"))) { } }
+                    .setPositiveButton("Supprimer") { _, _ -> post("/alc/delete", JSONObject().put("id", o.optLong("id"))) { ok -> if (ok) onChanged?.invoke() } }
                     .setNegativeButton("Annuler", null).show()
             })
         }
@@ -216,9 +232,64 @@ class AlcTab(private val a: Activity, private val st: Settings) {
     }
 
     // ---------- Ajout d'un verre : catégorie → boisson → format → quantité et heure ----------
+    fun addDrink() = pickCategory()
+
     private fun pickCategory() {
-        a.dialogBuilder().setTitle("Quelle boisson ?").setItems(cats.map { it.first }.toTypedArray()) { _, i -> pickDrink(cats[i].first, cats[i].second) }
-            .setNegativeButton("Annuler", null).show()
+        val labels = cats.map { it.first } + "🔍 Chercher une marque" + "✏️ Saisie libre"
+        a.dialogBuilder().setTitle("Quelle boisson ?").setItems(labels.toTypedArray()) { _, i ->
+            when {
+                i < cats.size -> pickDrink(cats[i].first, cats[i].second)
+                i == cats.size -> searchBrand()
+                else -> freeEntry()
+            }
+        }.setNegativeButton("Annuler", null).show()
+    }
+
+    // Recherche d'une marque dans la base Open Food Facts (degré et calories pour 100 ml)
+    private fun searchBrand() {
+        val q = a.field("Ex : Leffe, Jupiler, Ricard, Get 27", "", InputType.TYPE_CLASS_TEXT)
+        val b = LinearLayout(a); b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0); b.addView(q)
+        a.dialogBuilder().setTitle("Chercher une boisson").setView(b)
+            .setPositiveButton("Chercher") { _, _ ->
+                val t = q.text.toString().trim()
+                if (t.isEmpty()) return@setPositiveButton
+                val wait = a.dialogBuilder().setMessage("Recherche…").setCancelable(false).show()
+                thread {
+                    val r = try { Net.call("GET", st.tablet() + "/alc/search?q=" + Net.enc(t), timeout = 25000) } catch (e: Exception) { null }
+                    a.runOnUiThread {
+                        wait.dismiss()
+                        if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v30)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                        val o = JSONObject(r.body)
+                        val arr = o.optJSONArray("items") ?: JSONArray()
+                        if (arr.length() == 0) {
+                            a.dialogBuilder().setMessage(o.optString("error").ifEmpty { "Aucun résultat avec un degré d'alcool connu. Essaie un autre nom, ou la saisie libre." }).setPositiveButton("OK", null).show()
+                            return@runOnUiThread
+                        }
+                        val labels = (0 until arr.length()).map { val x = arr.getJSONObject(it); x.str("name") + (if (x.str("brand").isNotEmpty()) " (" + x.str("brand") + ")" else "") + " — " + fmtAbv(x.optDouble("abv")) }
+                        a.dialogBuilder().setTitle("Résultats").setItems(labels.toTypedArray()) { _, i ->
+                            val x = arr.getJSONObject(i)
+                            val abv = x.optDouble("abv")
+                            val res = if (x.isNull("kcal")) 14.0 else Math.max(0.0, x.optDouble("kcal") - abv * 0.8 * 7)
+                            pickFormat("", Dr(x.str("name") + (if (x.str("brand").isNotEmpty()) " · " + x.str("brand") else ""), abv, genericFmts, res))
+                        }.setNegativeButton("Fermer", null).show()
+                    }
+                }
+            }.setNegativeButton("Annuler", null).show()
+    }
+
+    private fun freeEntry() {
+        val b = LinearLayout(a); b.orientation = LinearLayout.VERTICAL; b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0)
+        val n = a.field("Nom (ex : Ricard, bière du bar)", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        val abv = a.field("Degré d'alcool (% vol.)", "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val kc = a.field("Calories pour 100 ml (facultatif)", "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        listOf(n, abv, kc).forEach { b.addView(it) }
+        a.dialogBuilder().setTitle("Saisie libre").setView(b)
+            .setPositiveButton("Suivant") { _, _ ->
+                val v = abv.text.toString().replace(',', '.').toDoubleOrNull() ?: return@setPositiveButton
+                val k = kc.text.toString().replace(',', '.').toDoubleOrNull()
+                val res = if (k != null) Math.max(0.0, k - v * 0.8 * 7) else 14.0
+                pickFormat("", Dr(n.text.toString().trim().ifEmpty { "Boisson" } + " " + fmtAbv(v), v, genericFmts, res))
+            }.setNegativeButton("Annuler", null).show()
     }
 
     private fun pickDrink(cat: String, list: List<Dr>) {
@@ -236,7 +307,8 @@ class AlcTab(private val a: Activity, private val st: Settings) {
         }.setNegativeButton("Retour") { _, _ -> pickCategory() }.show()
     }
 
-    private fun pickFormat(cat: String, d: Dr) {
+    private fun pickFormat(cat: String, d0: Dr) {
+        val d = if (d0.res >= 0) d0 else Dr(d0.name, d0.abv, d0.fmts, resFor(cat, d0.name))
         val labels = d.fmts.map { it.label } + "Autre quantité (en cl)"
         a.dialogBuilder().setTitle(d.name).setItems(labels.toTypedArray()) { _, i ->
             if (i < d.fmts.size) finish(d, d.fmts[i].ml, d.fmts[i].label)
@@ -254,7 +326,7 @@ class AlcTab(private val a: Activity, private val st: Settings) {
 
     private fun finish(d: Dr, ml: Int, fmtLabel: String) {
         val b = LinearLayout(a); b.orientation = LinearLayout.VERTICAL; b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0)
-        b.addView(a.tv(d.name + " · " + fmtLabel + String.format(Locale.FRANCE, " · %.1f g d'alcool", ml * d.abv / 100.0 * 0.8), 13f, Pal.MUTED))
+        b.addView(a.tv(d.name + " · " + fmtLabel + String.format(Locale.FRANCE, " · %.1f g d'alcool · %d kcal", ml * d.abv / 100.0 * 0.8, kcalOf(ml, 1, d.abv, d.res)), 13f, Pal.MUTED))
         val q = a.field("Nombre de verres identiques", "1", InputType.TYPE_CLASS_NUMBER)
         b.addView(q)
         b.addView(a.tv("Bu :", 14f, Pal.FG).also { it.setPadding(0, a.dp(10), 0, 0) })
@@ -267,8 +339,8 @@ class AlcTab(private val a: Activity, private val st: Settings) {
             .setPositiveButton("Ajouter") { _, _ ->
                 val n = (q.text.toString().toIntOrNull() ?: 1).coerceIn(1, 30)
                 val min = times[(g.checkedRadioButtonId - 2000).coerceIn(0, times.size - 1)].second
-                post("/alc/add", JSONObject().put("name", d.name).put("ml", ml).put("abv", d.abv).put("qty", n).put("ts", System.currentTimeMillis() - min * 60000L)) { ok ->
-                    if (!ok) Toast.makeText(a, "Tablette injoignable ou pas à jour (v26)", Toast.LENGTH_LONG).show()
+                post("/alc/add", JSONObject().put("name", d.name).put("ml", ml).put("abv", d.abv).put("qty", n).put("kcal", kcalOf(ml, n, d.abv, d.res)).put("ts", System.currentTimeMillis() - min * 60000L)) { ok ->
+                    if (ok) onChanged?.invoke() else Toast.makeText(a, "Tablette injoignable ou pas à jour (v30)", Toast.LENGTH_LONG).show()
                 }
             }.setNegativeButton("Annuler", null).show()
     }
