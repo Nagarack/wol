@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 37
+$agentVersion = 38
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -336,6 +336,7 @@ while ($l.IsListening) {
             }
             $ctl = $null
             if (Test-Path $dctl) { try { $ctl = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
+            if ($ctl -and $ctl.state -eq "running" -and ([int]((Get-Date -UFormat %s) -replace '[.,].*$','') - [int]$ctl.ts) -ge 600) { $ctl = [pscustomobject]@{ state = "error"; action = $ctl.action; msg = "Action interrompue (sans reponse), reessaie"; ts = $ctl.ts } }
             $text = (@{ engine = $eng; total = $tot; running = $run; down = @($down); ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)
         }
         elseif ($c.Request.HttpMethod -eq "POST") {
