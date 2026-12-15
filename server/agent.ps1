@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 28
+$agentVersion = 29
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -165,9 +165,35 @@ function Test-GameRunning {
     return [bool]($t -and $t.State -eq "Running")
 }
 
+# Appel a docker avec delai maximal : si le moteur est fige, on tue le processus au lieu de bloquer l'agent
+function Invoke-DockerT([string]$argLine, [int]$sec = 8) {
+    $res = @{ ok = $false; timeout = $false; out = "" }
+    try {
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = $docker; $psi.Arguments = $argLine
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $so = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($sec * 1000)) {
+            try { & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-Null } catch { }
+            $res.timeout = $true
+            return $res
+        }
+        [void]$so.Wait(2000)
+        $res.ok = ($p.ExitCode -eq 0)
+        if ($so.IsCompleted) { $res.out = [string]$so.Result }
+    } catch { }
+    return $res
+}
+
 function Get-DockerDir {
-    foreach ($id in @(& $docker ps -q 2>$null)) {
-        $i = (& $docker inspect $id | ConvertFrom-Json)[0]
+    $r = Invoke-DockerT "ps -q" 6
+    if (-not $r.ok) { return $null }
+    foreach ($id in @($r.out -split "\r?\n" | Where-Object { $_ })) {
+        $q = Invoke-DockerT "inspect $id" 6
+        if (-not $q.ok) { continue }
+        try { $i = ($q.out | ConvertFrom-Json)[0] } catch { continue }
         $d = $i.Config.Labels.'com.docker.compose.project.working_dir'
         if ($d) { return $d }
     }
@@ -257,17 +283,19 @@ while ($l.IsListening) {
             if (Test-Path $dstatus) { $text = Get-Content $dstatus -Raw } else { $text = '{"state":"idle"}' }
         }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/stack") {
-            $j = Start-Job -ScriptBlock { param($d) $o = & $d ps -a --format "{{.Names}}|{{.State}}" 2>&1; if ($LASTEXITCODE -ne 0) { "ERR" } else { $o } } -ArgumentList $docker
             $eng = "hung"; $tot = 0; $run = 0; $down = @()
-            if (Wait-Job $j -Timeout 8) {
-                $o = @(Receive-Job $j)
-                if ($o.Count -ge 1 -and "$($o[0])" -eq "ERR") { $eng = "off" }
+            $r = Invoke-DockerT 'ps -a --format "{{.Names}}|{{.State}}"' 8
+            if (-not $r.timeout) {
+                if (-not $r.ok) { $eng = "off" }
                 else {
-                    $eng = "ok"; $tot = $o.Count
-                    foreach ($ln in $o) { $pp = "$ln".Split("|"); if ($pp.Count -ge 2 -and $pp[1] -eq "running") { $run++ } elseif ($pp.Count -ge 1) { $down += $pp[0] } }
+                    $eng = "ok"
+                    foreach ($ln in @($r.out -split "\r?\n" | Where-Object { $_ })) {
+                        $tot++
+                        $pp = "$ln".Split("|")
+                        if ($pp.Count -ge 2 -and $pp[1] -eq "running") { $run++ } elseif ($pp.Count -ge 1) { $down += $pp[0] }
+                    }
                 }
             }
-            Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue
             $ctl = $null
             if (Test-Path $dctl) { try { $ctl = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
             $text = (@{ engine = $eng; total = $tot; running = $run; down = @($down); ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)

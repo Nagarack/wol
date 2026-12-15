@@ -208,7 +208,7 @@ class CalTab(private val a: Activity, private val st: Settings) {
         thread {
             val r = try { Net.call("GET", st.tablet() + "/cal/parse?q=" + Net.enc(text), timeout = 10000) } catch (e: Exception) { null }
             a.runOnUiThread {
-                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v28)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v29)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 val o = JSONObject(r.body)
                 val arr = o.optJSONArray("items") ?: JSONArray()
                 val unk = o.optJSONArray("unknown") ?: JSONArray()

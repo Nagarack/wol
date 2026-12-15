@@ -62,7 +62,7 @@ class WeightTab(private val a: Activity, private val st: Settings) {
                 if (x.ok) JSONObject(x.body) else null
             } catch (e: Exception) { null }
             a.runOnUiThread {
-                if (r != null) { data = r; render() } else Toast.makeText(a, "Tablette injoignable ou pas à jour (v28)", Toast.LENGTH_LONG).show()
+                if (r != null) { data = r; render() } else Toast.makeText(a, "Tablette injoignable ou pas à jour (v29)", Toast.LENGTH_LONG).show()
             }
         }
     }
