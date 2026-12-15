@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 23
+$agentVersion = 24
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -191,6 +191,51 @@ $dockerJob = {
     } catch { St "error" @() $_.Exception.Message }
 }
 
+# ---- Controle de Docker depuis le telephone : pause / reprise / redemarrage de la pile, redemarrage du moteur ----
+$dctl = "C:\wol\docker_ctl.json"
+function Get-ComposeDir {
+    $f = "C:\wol\dockerdir.txt"
+    if (Test-Path $f) { $d = (Get-Content $f -Raw).Trim(); if ($d -and (Test-Path $d)) { return $d } }
+    $d = $null
+    if (Test-Path "D:\Downloads\media-stack") { $d = "D:\Downloads\media-stack" }
+    if (-not $d) { $d = Get-DockerDir }
+    if ($d) { Set-Content -Path $f -Value $d -Encoding ASCII }
+    return $d
+}
+$ctlJob = {
+    param($docker, $dir, $action, $file)
+    function C($s, $m) { (@{ state = $s; action = $action; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $file -Encoding UTF8 }
+    try {
+        Set-Location $dir
+        C "running" ""
+        if ($action -eq "pause") { & $docker compose stop 2>&1 | Out-Null }
+        elseif ($action -eq "resume") { & $docker compose up -d 2>&1 | Out-Null }
+        elseif ($action -eq "restart") { & $docker compose stop 2>&1 | Out-Null; & $docker compose up -d 2>&1 | Out-Null }
+        C "done" ""
+    } catch { C "error" $_.Exception.Message }
+}
+$dockerFix = @'
+param($Dir)
+$log = "C:\wol\docker_ctl.json"
+function C($s, $m) { (@{ state = $s; action = "engine"; msg = $m; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $log -Encoding UTF8 }
+try {
+    C "running" "Arret de Docker"
+    Get-Process -Name "Docker Desktop","com.docker.backend","com.docker.proxy" -ErrorAction SilentlyContinue | Stop-Process -Force
+    & wsl.exe --shutdown
+    Start-Sleep -Seconds 5
+    C "running" "Demarrage de Docker"
+    Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    $docker = "C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+    $end = (Get-Date).AddMinutes(4); $ok = $false
+    while ((Get-Date) -lt $end -and -not $ok) { Start-Sleep -Seconds 5; $null = & $docker info 2>$null; if ($LASTEXITCODE -eq 0) { $ok = $true } }
+    if (-not $ok) { C "error" "Docker n'a pas redemarre"; exit }
+    C "running" "Demarrage des conteneurs"
+    Set-Location $Dir
+    & $docker compose up -d 2>&1 | Out-Null
+    C "done" ""
+} catch { C "error" $_.Exception.Message }
+'@
+
 $l = New-Object System.Net.HttpListener
 $l.Prefixes.Add("http://+:$($cfg.port)/")
 $l.Start()
@@ -210,6 +255,19 @@ while ($l.IsListening) {
         }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/status") {
             if (Test-Path $dstatus) { $text = Get-Content $dstatus -Raw } else { $text = '{"state":"idle"}' }
+        }
+        elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/stack") {
+            $j = Start-Job -ScriptBlock { param($d) $o = & $d ps -a --format "{{.State}}" 2>&1; if ($LASTEXITCODE -ne 0) { "ERR" } else { $o } } -ArgumentList $docker
+            $eng = "hung"; $tot = 0; $run = 0
+            if (Wait-Job $j -Timeout 8) {
+                $o = @(Receive-Job $j)
+                if ($o.Count -ge 1 -and "$($o[0])" -eq "ERR") { $eng = "off" }
+                else { $eng = "ok"; $tot = $o.Count; $run = @($o | Where-Object { "$_" -eq "running" }).Count }
+            }
+            Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue
+            $ctl = $null
+            if (Test-Path $dctl) { try { $ctl = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
+            $text = (@{ engine = $eng; total = $tot; running = $run; ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)
         }
         elseif ($c.Request.HttpMethod -eq "POST") {
             if ($c.Request.Headers["X-Secret"] -ne $cfg.secret) { $code = 403; $text = "interdit" }
@@ -235,6 +293,41 @@ while ($l.IsListening) {
             elseif ($path -eq "/screens/off") {
                 if (Get-ScheduledTask -TaskName "WOL Ecrans" -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName "WOL Ecrans"; $text = '{"result":"started"}' }
                 else { $text = '{"result":"notask"}' }
+            }
+            elseif ($path -eq "/docker/ctl") {
+                $body = $null
+                try { $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json } catch { }
+                $act = if ($body) { [string]$body.action } else { "" }
+                $cur = $null
+                if (Test-Path $dctl) { try { $cur = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
+                $stale = $cur -and $cur.state -eq "running" -and ([int](Get-Date -UFormat %s) - [int]$cur.ts) -lt 600
+                if ($act -notin @("pause","resume","restart","engine")) { $text = '{"result":"bad"}' }
+                elseif ($stale) { $text = '{"result":"busy"}' }
+                else {
+                    $dir = Get-ComposeDir
+                    if (-not $dir) { $text = '{"result":"nodir"}' }
+                    elseif ($act -eq "engine") {
+                        $user = (Get-CimInstance Win32_ComputerSystem).UserName
+                        if (-not $user) { $text = '{"result":"nosession"}' }
+                        else {
+                            if (-not (Test-Path "C:\wol")) { New-Item -ItemType Directory -Path "C:\wol" | Out-Null }
+                            Set-Content -Path "C:\wol\dockerfix.ps1" -Value $dockerFix -Encoding UTF8
+                            Unregister-ScheduledTask -TaskName "WOL Docker" -Confirm:$false -ErrorAction SilentlyContinue
+                            $a2 = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\wol\dockerfix.ps1" -Dir "' + $dir + '"')
+                            $p2 = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+                            $s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(15))
+                            Register-ScheduledTask -TaskName "WOL Docker" -Action $a2 -Principal $p2 -Settings $s2 | Out-Null
+                            (@{ state = "running"; action = "engine"; msg = "Lancement"; ts = [int](Get-Date -UFormat %s) } | ConvertTo-Json -Compress) | Set-Content $dctl -Encoding UTF8
+                            Start-ScheduledTask -TaskName "WOL Docker"
+                            $text = '{"result":"started"}'
+                        }
+                    }
+                    else {
+                        Get-Job | Remove-Job -Force -ErrorAction SilentlyContinue
+                        Start-Job -ScriptBlock $ctlJob -ArgumentList $docker, $dir, $act, $dctl | Out-Null
+                        $text = '{"result":"started"}'
+                    }
+                }
             }
             elseif ($path -eq "/docker/update") {
                 if (Get-Job -State Running -ErrorAction SilentlyContinue) { $text = '{"result":"busy"}' }

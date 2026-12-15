@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 23
+VERSION = 24
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1007,6 +1007,12 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(200, json.loads(r.read()))
             except Exception:
                 return self._json(200, {"state": "unreachable"})
+        if self.path == "/docker/stack":
+            try:
+                with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/docker/stack", timeout=14) as r:
+                    return self._json(200, json.loads(r.read()))
+            except Exception:
+                return self._json(200, {"engine": "unreachable"})
         if self.path == "/game/status":
             try:
                 with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/game/status", timeout=3) as r:
@@ -1157,6 +1163,21 @@ class WebHandler(BaseHTTPRequestHandler):
                 if res.get("result") == "notask":
                     return self._json(200, {"message": "Tâche écrans non installée sur le PC (voir AJOUTER_ECRANS.ps1)"})
                 return self._json(200, {"message": "Écrans éteints (ils se rallument au moindre mouvement de souris)"})
+            if self.path == "/docker/ctl":
+                act = str(data.get("action", ""))
+                body_ = json.dumps({"action": act}).encode()
+                req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/docker/ctl", data=body_, method="POST",
+                                             headers={"X-Secret": SECRET, "Content-Type": "application/json"})
+                try:
+                    res = json.loads(urllib.request.urlopen(req, timeout=20).read())
+                except urllib.error.HTTPError as e:
+                    return self._json(200, {"ok": False, "message": "Mets à jour l'agent du PC (v24) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                except Exception:
+                    return self._json(200, {"ok": False, "message": "PC injoignable"})
+                msgs = {"started": "Commande envoyée", "busy": "Une opération Docker est déjà en cours", "nodir": "Dossier docker compose introuvable",
+                        "nosession": "Aucune session ouverte sur le PC", "bad": "Action inconnue"}
+                r = res.get("result")
+                return self._json(200, {"ok": r == "started", "message": msgs.get(r, str(r))})
             if self.path == "/docker/update":
                 req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/docker/update", data=b"",
                                              method="POST", headers={"X-Secret": SECRET})

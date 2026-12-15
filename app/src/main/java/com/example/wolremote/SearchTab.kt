@@ -30,6 +30,8 @@ class SearchTab(private val a: Activity, private val st: Settings) {
     private var filter = ""
     private var kind = st.get("sKind")        // "" = tout, "movie", "tv"
     private var lastQuery = ""
+    private var searchId = 0
+    private val cache = HashMap<String, Pair<Long, List<Rel>>>()   // résultats gardés 5 min (même recherche = instantané)
     private var fY = 0      // année dans le titre (0 = toutes)
     private var fP = 0      // publiés depuis N jours (0 = toujours)
     private val dups = HashMap<String, Int>() // guid -> nombre d'indexeurs proposant la même release
@@ -328,6 +330,7 @@ class SearchTab(private val a: Activity, private val st: Settings) {
         val q = query.text.toString().trim()
         if (q.isEmpty()) { setStatus("Saisis une recherche."); return }
         lastQuery = q
+        searchId++
         fY = 0; fP = 0
         addHistory(q)
         val key = st.get("kProwlarr")
@@ -339,18 +342,74 @@ class SearchTab(private val a: Activity, private val st: Settings) {
                     ui { setStatus("PC injoignable. Utilise « Réveiller le PC et chercher »."); wakeBtn.visibility = View.VISIBLE }
                     return@thread
                 }
-                val r = Net.call("GET", st.base(9696) + "/api/v1/search?query=" + Net.enc(q) + "&type=search" + (if (kind == "movie") "&categories=2000" else if (kind == "tv") "&categories=5000" else ""), key, timeout = 120000)
-                if (!r.ok) {
-                    ui { setStatus("Erreur Prowlarr (" + r.code + ") : " + r.body.take(200)) }
+                val cats = if (kind == "movie") "&categories=2000" else if (kind == "tv") "&categories=5000" else ""
+                val ck = q.lowercase() + "|" + kind
+                val hit = cache[ck]
+                if (hit != null && System.currentTimeMillis() - hit.first < 300000) {
+                    ui { all = hit.second; filter = ""; render() }
                     return@thread
                 }
-                val arr = JSONArray(r.body)
-                val list = ArrayList<Rel>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    list.add(Rel.from(o))
+                val base = st.base(9696)
+                val url0 = base + "/api/v1/search?query=" + Net.enc(q) + "&type=search" + cats
+                // Un indexeur lent ne bloque plus les autres : on interroge chacun en parallèle et on affiche au fil de l'eau
+                val idx = ArrayList<Pair<Int, String>>()
+                try {
+                    val ir = Net.call("GET", base + "/api/v1/indexer", key, timeout = 6000)
+                    if (ir.ok) {
+                        val ia = JSONArray(ir.body)
+                        for (i in 0 until ia.length()) { val o = ia.getJSONObject(i); if (o.optBoolean("enable", true)) idx.add(o.optInt("id") to o.str("name")) }
+                    }
+                } catch (e: Exception) { }
+                if (idx.isEmpty()) {
+                    val r = Net.call("GET", url0, key, timeout = 120000)
+                    if (!r.ok) { ui { setStatus("Erreur Prowlarr (" + r.code + ") : " + r.body.take(200)) }; return@thread }
+                    val arr = JSONArray(r.body)
+                    val list = ArrayList<Rel>()
+                    for (i in 0 until arr.length()) { val o = arr.optJSONObject(i) ?: continue; list.add(Rel.from(o)) }
+                    ui { all = list; filter = ""; render() }
+                    return@thread
                 }
-                ui { all = list; filter = ""; render() }
+                val got = java.util.Collections.synchronizedList(ArrayList<Rel>())
+                val finished = java.util.concurrent.atomic.AtomicInteger(0)
+                val doneNames = java.util.Collections.synchronizedSet(HashSet<String>())
+                val myId = searchId
+                for ((id, name) in idx) thread {
+                    try {
+                        val r = Net.call("GET", url0 + "&indexerIds=" + id, key, timeout = 25000)
+                        if (r.ok) {
+                            val arr = JSONArray(r.body)
+                            val part = ArrayList<Rel>()
+                            for (i in 0 until arr.length()) { val o = arr.optJSONObject(i) ?: continue; part.add(Rel.from(o)) }
+                            if (searchId == myId) got.addAll(part)
+                        }
+                    } catch (e: Exception) { }
+                    doneNames.add(name)
+                    finished.incrementAndGet()
+                }
+                val limit = System.currentTimeMillis() + 25000
+                var shown = 0
+                var lastAt = 0L
+                while (finished.get() < idx.size && System.currentTimeMillis() < limit && searchId == myId) {
+                    Thread.sleep(400)
+                    val n = got.size
+                    val now = System.currentTimeMillis()
+                    if (n > shown && (shown == 0 || now - lastAt > 3000)) {
+                        shown = n; lastAt = now
+                        val snap = ArrayList(got); val f = finished.get()
+                        ui { all = snap; filter = ""; render(); setStatus(snap.size.toString() + " résultats — " + f + "/" + idx.size + " indexeurs…") }
+                    } else {
+                        val f = finished.get()
+                        if (shown == 0) ui { setStatus("Recherche en cours… " + f + "/" + idx.size + " indexeurs") }
+                    }
+                }
+                if (searchId != myId) return@thread
+                val fin = ArrayList(got)
+                val slow = idx.map { it.second }.filter { !doneNames.contains(it) }
+                if (slow.isEmpty()) cache[ck] = System.currentTimeMillis() to fin
+                ui {
+                    all = fin; filter = ""; render()
+                    if (slow.isNotEmpty()) setStatus(fin.size.toString() + " résultats — trop lents, ignorés : " + slow.joinToString(", "))
+                }
             } catch (e: Exception) {
                 ui { setStatus("Erreur de recherche : " + e.message) }
             }
