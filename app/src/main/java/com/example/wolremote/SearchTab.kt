@@ -20,7 +20,7 @@ import kotlin.concurrent.thread
 
 class SearchTab(private val a: Activity, private val st: Settings) {
     val view = LinearLayout(a)
-    private val dots = listOf(a.tv("● Prowlarr", 11f, Pal.MUTED), a.tv("● Radarr", 11f, Pal.MUTED), a.tv("● Sonarr", 11f, Pal.MUTED))
+    private val dots = listOf(a.tv("● PC", 11f, Pal.MUTED), a.tv("● Radarr", 11f, Pal.MUTED), a.tv("● Sonarr", 11f, Pal.MUTED))
     private val status = a.tv("", 13f, Pal.MUTED)
     private val query: EditText = a.field("Film, série, animé…", "")
     private val chips = LinearLayout(a)
@@ -271,7 +271,7 @@ class SearchTab(private val a: Activity, private val st: Settings) {
     private fun setStatus(s: String) { status.text = s }
 
     private fun setDots(v: List<Boolean?>) {
-        val names = listOf("Prowlarr", "Radarr", "Sonarr")
+        val names = listOf("PC", "Radarr", "Sonarr")
         for (i in 0 until 3) {
             dots[i].text = "● " + names[i]
             val c = when (v[i]) { true -> Pal.GREEN; false -> Pal.RED; else -> Pal.MUTED }

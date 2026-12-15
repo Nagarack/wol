@@ -17,7 +17,6 @@ class DockerPanel(private val a: Activity, private val st: Settings) {
 
     init {
         view.orientation = LinearLayout.VERTICAL
-        view.addView(a.section("Docker"))
         view.addView(info)
         view.addView(btns)
         render()

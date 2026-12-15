@@ -317,9 +317,11 @@ class MainActivity : Activity() {
                 .setPositiveButton("Redémarrer") { _, _ -> act("/restart") }
                 .setNegativeButton("Annuler", null).show()
         }
-        col.addView(bRestart)
         bScreens = btn2("Éteindre les écrans", Pal.FG, 56) { act("/screens/off") }
-        col.addView(bScreens)
+        col.addView(pair(bRestart, bScreens))
+
+        // Les lancements fréquents d'abord : programmes (Delta Force…), puis le serveur Chroniques
+        col.addView(programs.view)
 
         col.addView(section("Chroniques"))
         bStart = btn2("Lancer", Pal.FG, 72) { act("/game/start") }
@@ -330,8 +332,8 @@ class MainActivity : Activity() {
         }
         col.addView(pair(bStart, bStop))
 
-        col.addView(programs.view)
-        col.addView(docker.view)
+        // Docker : repliable, mémorise son état
+        foldable(col, "Docker", st, "docker", true).addView(docker.view)
 
         col.addView(section("Minuteur"))
         sleepRow = rowItem("Minuteur d'arrêt", "Aucun minuteur", "›") { Sleep.open(this, st) { refreshSleep() } }
