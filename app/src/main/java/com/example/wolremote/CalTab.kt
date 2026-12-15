@@ -89,14 +89,16 @@ class CalTab(private val a: Activity, private val st: Settings) {
         card.addView(a.tv(if (over) "Objectif dépassé de " + fmt(kcal - goal) + " kcal" else "Reste " + fmt(goal - kcal) + " kcal", 13f, if (over) Pal.AMBER else Pal.GREEN))
         body.addView(card)
 
-        body.addView(a.btn("Décrire mon repas (ex : 2 œufs, 150 g de riz)", Pal.GREEN, 52) { describe() })
+        body.addView(a.btn("Décrire mon repas", Pal.GREEN, 52) { describe() })
         val add = LinearLayout(a)
-        add.addView(a.btn2("Chercher un aliment", Pal.FG, 52) { search() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.rightMargin = a.dp(4) })
+        add.isBaselineAligned = false
+        add.setPadding(0, a.dp(8), 0, 0)
+        add.addView(a.btn2("Rechercher", Pal.FG, 52) { search() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.rightMargin = a.dp(4) })
         add.addView(a.btn2("Saisie manuelle", Pal.FG, 52) { manual() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.leftMargin = a.dp(4) })
         body.addView(add)
 
         body.addView(a.section("Repas du jour"))
-        if (items.length() == 0) body.addView(a.asCard(a.tv("Rien d'enregistré. Cherche un aliment (valeurs pour 100 g, tu choisis la quantité) ou saisis-le à la main.", 14f, Pal.MUTED)))
+        if (items.length() == 0) body.addView(a.asCard(a.tv("Rien d'enregistré. Touche « Décrire mon repas » (ex : 2 œufs, 150 g de riz, 1 pomme), ou recherche un aliment, ou saisis-le à la main.", 14f, Pal.MUTED)))
         for (i in 0 until items.length()) {
             val o = items.getJSONObject(i)
             val sub = o.str("qty") + (if (o.str("qty").isNotEmpty()) " · " else "") + "P " + fmt(o.optDouble("p")) + " · G " + fmt(o.optDouble("c")) + " · L " + fmt(o.optDouble("f"))
@@ -135,7 +137,7 @@ class CalTab(private val a: Activity, private val st: Settings) {
             body.addView(a.asCard(a.tv("Objectif calculé pour ton déficit : $goal kcal par jour maximum (dépense estimée " + plan.optInt("tdee") + " kcal, déficit " + plan.optInt("deficit") + " kcal)." +
                 (if (plan.optBoolean("limited")) " Plancher de sécurité appliqué : ton rythme visé est trop rapide." else "") + " Modifiable dans l'onglet Poids.", 12f, Pal.MUTED)))
         } else {
-            body.addView(a.btn2("Objectif quotidien : $goal kcal (ou règle ton déficit dans l'onglet Poids)", Pal.MUTED, 44) { setGoal(goal) })
+            body.addView(a.btn2("Objectif : $goal kcal (déficit : onglet Poids)", Pal.MUTED, 44) { setGoal(goal) })
         }
     }
 
@@ -206,7 +208,7 @@ class CalTab(private val a: Activity, private val st: Settings) {
         thread {
             val r = try { Net.call("GET", st.tablet() + "/cal/parse?q=" + Net.enc(text), timeout = 10000) } catch (e: Exception) { null }
             a.runOnUiThread {
-                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v27)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v28)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 val o = JSONObject(r.body)
                 val arr = o.optJSONArray("items") ?: JSONArray()
                 val unk = o.optJSONArray("unknown") ?: JSONArray()

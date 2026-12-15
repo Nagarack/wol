@@ -182,7 +182,7 @@ class AlcTab(private val a: Activity, private val st: Settings) {
                     .setNegativeButton("Annuler", null).show()
             })
         }
-        if (kg > 0) body.addView(a.btn2("Mon profil : " + fmtKg(kg) + " kg, " + (if (female) "femme" else "homme"), Pal.MUTED, 44) { profile() })
+        if (kg > 0) body.addView(a.btn2("Mon profil : " + fmtKg(kg) + " kg, " + (if (female) "femme" else "homme") + (if (pr?.optBoolean("fromWeight") == true) " (onglet Poids)" else ""), Pal.MUTED, 44) { profile() })
         if (recent.isNotEmpty()) body.addView(a.btn2("Tout effacer", Pal.RED, 44) {
             a.dialogBuilder().setMessage("Effacer tout l'historique d'alcool ?").setPositiveButton("Effacer") { _, _ -> post("/alc/clear", JSONObject()) { } }.setNegativeButton("Annuler", null).show()
         })
@@ -195,6 +195,11 @@ class AlcTab(private val a: Activity, private val st: Settings) {
     // ---------- Profil ----------
     private fun profile() {
         val pr = data.optJSONObject("profile")
+        if (pr?.optBoolean("fromWeight") == true) {
+            a.dialogBuilder().setTitle("Mon profil").setMessage("Ton poids (" + fmtKg(pr.optDouble("kg")) + " kg, dernière pesée) et ton sexe viennent de l'onglet Poids et se mettent à jour à chaque pesée. La taille n'intervient pas dans ce calcul.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
         val b = LinearLayout(a); b.orientation = LinearLayout.VERTICAL; b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0)
         val w = a.field("Poids (kg)", pr?.optDouble("kg", 0.0)?.takeIf { it > 0 }?.let { fmtKg(it) } ?: "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         val g = RadioGroup(a); g.orientation = RadioGroup.HORIZONTAL

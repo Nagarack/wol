@@ -24,7 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 27
+VERSION = 28
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1231,7 +1231,15 @@ def alc_report():
     d = alc_load()
     cut = (time.time() - 30 * 86400) * 1000
     drinks = sorted((x for x in d.get("drinks", []) if x.get("ts", 0) >= cut), key=lambda x: x["ts"])
-    return {"profile": d.get("profile", {}), "drinks": drinks, "now": int(time.time() * 1000)}
+    prof = dict(d.get("profile", {}))
+    w = weight_load()
+    ents = sorted(w.get("entries", []), key=lambda e: e["date"])
+    if ents:   # le poids (et le sexe) viennent de l'onglet Poids : dernière pesée
+        prof["kg"] = float(ents[-1]["kg"])
+        if (w.get("profile") or {}).get("sex") in ("m", "f"):
+            prof["sex"] = w["profile"]["sex"]
+        prof["fromWeight"] = True
+    return {"profile": prof, "drinks": drinks, "now": int(time.time() * 1000)}
 
 
 class WebHandler(BaseHTTPRequestHandler):
