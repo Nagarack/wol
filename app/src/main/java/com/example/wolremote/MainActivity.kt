@@ -241,6 +241,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         settingsTab.onResult(requestCode, resultCode, data)
+        listTab.onResult(requestCode, resultCode, data)
     }
 
     private val power by lazy { PowerCard(this, st) }
@@ -296,10 +297,10 @@ class MainActivity : Activity() {
     private fun pair(l: Button, r: Button): LinearLayout {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
-        val lp1 = LinearLayout.LayoutParams(0, dp(72), 1f)
+        val lp1 = LinearLayout.LayoutParams(0, MATCH, 1f)
         lp1.topMargin = dp(10)
         lp1.rightMargin = dp(5)
-        val lp2 = LinearLayout.LayoutParams(0, dp(72), 1f)
+        val lp2 = LinearLayout.LayoutParams(0, MATCH, 1f)
         lp2.topMargin = dp(10)
         lp2.leftMargin = dp(5)
         row.addView(l, lp1)

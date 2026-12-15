@@ -56,6 +56,13 @@ class DockerPanel(private val a: Activity, private val st: Settings) {
         a.dialogBuilder().setMessage(msg).setPositiveButton("Oui") { _, _ -> send(action) }.setNegativeButton("Annuler", null).show()
     }
 
+    // Noms des conteneurs arrêtés (ex. « 8 / 10 » : voir lesquels ne tournent pas)
+    private fun downNames(): String {
+        val d = data.optJSONArray("down") ?: return ""
+        if (d.length() == 0) return ""
+        return "\nArrêtés : " + (0 until d.length()).joinToString(", ") { d.optString(it) }
+    }
+
     private fun render() {
         btns.removeAllViews()
         val eng = data.optString("engine")
@@ -69,7 +76,7 @@ class DockerPanel(private val a: Activity, private val st: Settings) {
             return
         }
         info.text = when (eng) {
-            "ok" -> if (tot == 0) "Docker : aucun conteneur" else if (run == 0) "Docker en pause : $tot conteneurs arrêtés" else "Docker : $run / $tot conteneurs en marche"
+            "ok" -> if (tot == 0) "Docker : aucun conteneur" else if (run == 0) "Docker en pause : $tot conteneurs arrêtés" else "Docker : $run / $tot conteneurs en marche" + downNames()
             "hung" -> "Docker ne répond plus (moteur bloqué)"
             "off" -> "Docker est arrêté"
             "unreachable" -> "PC ou tablette injoignable"

@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 24
+$agentVersion = 25
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -257,17 +257,20 @@ while ($l.IsListening) {
             if (Test-Path $dstatus) { $text = Get-Content $dstatus -Raw } else { $text = '{"state":"idle"}' }
         }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/stack") {
-            $j = Start-Job -ScriptBlock { param($d) $o = & $d ps -a --format "{{.State}}" 2>&1; if ($LASTEXITCODE -ne 0) { "ERR" } else { $o } } -ArgumentList $docker
-            $eng = "hung"; $tot = 0; $run = 0
+            $j = Start-Job -ScriptBlock { param($d) $o = & $d ps -a --format "{{.Names}}|{{.State}}" 2>&1; if ($LASTEXITCODE -ne 0) { "ERR" } else { $o } } -ArgumentList $docker
+            $eng = "hung"; $tot = 0; $run = 0; $down = @()
             if (Wait-Job $j -Timeout 8) {
                 $o = @(Receive-Job $j)
                 if ($o.Count -ge 1 -and "$($o[0])" -eq "ERR") { $eng = "off" }
-                else { $eng = "ok"; $tot = $o.Count; $run = @($o | Where-Object { "$_" -eq "running" }).Count }
+                else {
+                    $eng = "ok"; $tot = $o.Count
+                    foreach ($ln in $o) { $pp = "$ln".Split("|"); if ($pp.Count -ge 2 -and $pp[1] -eq "running") { $run++ } elseif ($pp.Count -ge 1) { $down += $pp[0] } }
+                }
             }
             Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue
             $ctl = $null
             if (Test-Path $dctl) { try { $ctl = Get-Content $dctl -Raw | ConvertFrom-Json } catch { } }
-            $text = (@{ engine = $eng; total = $tot; running = $run; ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)
+            $text = (@{ engine = $eng; total = $tot; running = $run; down = @($down); ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)
         }
         elseif ($c.Request.HttpMethod -eq "POST") {
             if ($c.Request.Headers["X-Secret"] -ne $cfg.secret) { $code = 403; $text = "interdit" }

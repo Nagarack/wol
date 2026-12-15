@@ -23,7 +23,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 24
+VERSION = 25
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -942,6 +942,79 @@ refresh(); setInterval(refresh, 4000);
 </script></body></html>"""
 
 
+# ---------- Suivi des calories (analyse photo / description par Claude, clé API stockée uniquement sur la tablette) ----------
+CAL_FILE = os.path.expanduser("~/wol_cal.json")
+CAL_PROMPT = ("Tu es nutritionniste. L'utilisateur envoie la photo d'un plat et/ou une description de ce qu'il a mangé ou bu. "
+              "Identifie chaque aliment, estime la portion (grammes, millilitres ou unités) et les valeurs nutritionnelles de cette portion. "
+              "Réponds UNIQUEMENT par un objet JSON, sans texte autour : "
+              '{"items":[{"name":"Poulet rôti","qty":"150 g","kcal":240,"p":35,"c":0,"f":10}],"note":"hypothèses en une phrase"}. '
+              "kcal est un entier ; p, c, f sont les grammes de protéines, glucides et lipides. Un élément par aliment visible ou cité. "
+              "Si rien n'est comestible ou identifiable, renvoie items vide et explique dans note.")
+
+
+def cal_load():
+    try:
+        with open(CAL_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def cal_save(d):
+    tmp = CAL_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, CAL_FILE)
+
+
+def cal_report(date):
+    d = cal_load()
+    cfg = d.get("cfg", {})
+    days = d.get("days", {})
+    tot = sorted((k, int(sum(i.get("kcal", 0) for i in v))) for k, v in days.items())[-14:]
+    return {"date": date, "items": days.get(date, []), "goal": int(cfg.get("goal", 2000)), "haskey": bool(cfg.get("key")),
+            "recent": [{"date": k, "kcal": v} for k, v in tot]}
+
+
+def cal_analyze(img_b64, text):
+    import re
+    key = cal_load().get("cfg", {}).get("key", "")
+    if not key:
+        raise ValueError("Clé API manquante : ouvre « Configurer » dans l'onglet Calories")
+    content = []
+    if img_b64:
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img_b64}})
+    content.append({"type": "text", "text": (text or "").strip() or "Analyse ce repas."})
+    payload = {"model": "claude-sonnet-5-5", "max_tokens": 1200, "system": CAL_PROMPT, "messages": [{"role": "user", "content": content}]}
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(), method="POST",
+                                 headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    try:
+        res = json.loads(urllib.request.urlopen(req, timeout=80).read())
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error", {}).get("message", "")
+        except Exception:
+            msg = ""
+        raise ValueError({401: "Clé API refusée", 429: "Trop de demandes, réessaie dans un instant"}.get(e.code, f"Erreur de l'API ({e.code}) {msg}"[:160]))
+    txt = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        raise ValueError("Réponse illisible, réessaie")
+    out = json.loads(m.group(0))
+    items = []
+    for i in out.get("items", [])[:30]:
+        try:
+            items.append({"name": str(i.get("name", ""))[:80], "qty": str(i.get("qty", ""))[:40], "kcal": int(round(float(i.get("kcal", 0)))),
+                          "p": round(float(i.get("p", 0)), 1), "c": round(float(i.get("c", 0)), 1), "f": round(float(i.get("f", 0)), 1)})
+        except Exception:
+            continue
+    return {"items": items, "note": str(out.get("note", ""))[:300]}
+
+
+
 class WebHandler(BaseHTTPRequestHandler):
     # Connexion gardée ouverte entre deux touches (le téléphone évite la poignée de main à chaque appui)
     protocol_version = "HTTP/1.1"
@@ -1007,6 +1080,11 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(200, json.loads(r.read()))
             except Exception:
                 return self._json(200, {"state": "unreachable"})
+        if self.path.startswith("/cal"):
+            import urllib.parse
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            date = (q.get("date") or [datetime.date.today().isoformat()])[0][:10]
+            return self._json(200, cal_report(date))
         if self.path == "/docker/stack":
             try:
                 with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/docker/stack", timeout=14) as r:
@@ -1163,6 +1241,36 @@ class WebHandler(BaseHTTPRequestHandler):
                 if res.get("result") == "notask":
                     return self._json(200, {"message": "Tâche écrans non installée sur le PC (voir AJOUTER_ECRANS.ps1)"})
                 return self._json(200, {"message": "Écrans éteints (ils se rallument au moindre mouvement de souris)"})
+            if self.path.startswith("/cal/"):
+                sub = self.path[5:]
+                if sub == "analyze":
+                    try:
+                        return self._json(200, cal_analyze(str(data.get("image", "")), str(data.get("text", ""))))
+                    except ValueError as e:
+                        return self._json(200, {"error": str(e)})
+                    except Exception as e:
+                        return self._json(200, {"error": "Analyse impossible : " + str(e)[:120]})
+                d = cal_load()
+                date = str(data.get("date", datetime.date.today().isoformat()))[:10]
+                if sub == "config":
+                    cfg = d.setdefault("cfg", {})
+                    if str(data.get("key", "")).strip():
+                        cfg["key"] = str(data["key"]).strip()
+                    if data.get("goal"):
+                        cfg["goal"] = max(500, min(10000, int(data["goal"])))
+                elif sub == "save":
+                    day = d.setdefault("days", {}).setdefault(date, [])
+                    base = int(time.time() * 1000)
+                    for n, i in enumerate(data.get("items", [])[:30]):
+                        day.append({"id": base + n, "name": str(i.get("name", ""))[:80], "qty": str(i.get("qty", ""))[:40], "kcal": int(i.get("kcal", 0)),
+                                    "p": float(i.get("p", 0)), "c": float(i.get("c", 0)), "f": float(i.get("f", 0))})
+                elif sub == "delete":
+                    day = d.setdefault("days", {}).get(date, [])
+                    d["days"][date] = [i for i in day if i.get("id") != data.get("id")]
+                else:
+                    return self._json(404, {"message": "inconnu"})
+                cal_save(d)
+                return self._json(200, cal_report(date))
             if self.path == "/docker/ctl":
                 act = str(data.get("action", ""))
                 body_ = json.dumps({"action": act}).encode()
