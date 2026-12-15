@@ -2,6 +2,7 @@ package com.example.wolremote
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.text.InputType
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -24,8 +25,7 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
     private var data = JSONObject()
     private var loaded = false
     private var busy = false
-    private var pendingAcct = ""
-    private val REQ = 73
+        private val REQ = 73
 
     init {
         view.isFillViewport = true
@@ -42,6 +42,11 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
     private fun eurS(v: Double) = (if (v >= 0) "+" else "−") + eur(Math.abs(v))
 
     fun refresh() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && st.get("kBudRem") != "0" && st.get("budPerm") != "1") {
+            st.put("budPerm", "1")
+            if (a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6)
+        }
         if (busy) return
         post("/budget/get", JSONObject()) { }
     }
@@ -97,7 +102,15 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
             body.addView(a.rowItem(name, ac.optInt("count").toString() + " opérations" + (if (ac.str("last").isNotEmpty()) " · dernière : " + ac.str("last").takeLast(5).let { it.substring(3) + "/" + it.substring(0, 2) } else ""), bal) { setBalance(name) })
         }
 
-        body.addView(a.btn("Importer un relevé", Pal.BLUE, 52) { chooseAccount() })
+        body.addView(a.btn("Importer un relevé", Pal.BLUE, 52) { pickFile() })
+        val remOn = st.get("kBudRem") != "0"
+        body.addView(a.btn2("Rappel chaque lundi à 9 h : " + (if (remOn) "activé" else "désactivé"), Pal.MUTED, 44) {
+            st.put("kBudRem", if (remOn) "0" else "1")
+            BudgetReminder.schedule(a)
+            if (!remOn && android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6)
+            render()
+        })
         body.addView(a.btn2("Réserve de sécurité : " + eur(data.optDouble("reserve", 0.0)), Pal.FG, 48) { setReserve() })
 
         if (wish.length() > 0) {
@@ -173,26 +186,36 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
             }.setNegativeButton("Annuler", null).show()
     }
 
-    private fun chooseAccount() {
+    // Choix du compte quand le fichier ne permet pas de le deviner
+    private fun chooseAccount(onPick: (String) -> Unit) {
         val names = ArrayList<String>()
         names.add("Société Générale"); names.add("Boursorama")
         val accs = data.optJSONArray("accounts")
         if (accs != null) for (i in 0 until accs.length()) { val n = accs.getJSONObject(i).str("name").substringBefore(" ·"); if (n !in names) names.add(n) }
         val labels = (names + "Autre compte…").toTypedArray()
         a.dialogBuilder().setTitle("Pour quel compte est ce relevé ?").setItems(labels) { _, i ->
-            if (i < names.size) pickFile(names[i])
+            if (i < names.size) onPick(names[i])
             else {
                 val f = a.field("Nom du compte", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
                 val b = LinearLayout(a); b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0); b.addView(f)
                 a.dialogBuilder().setTitle("Nom du compte").setView(b).setPositiveButton("Suivant") { _, _ ->
-                    val n = f.text.toString().trim(); if (n.isNotEmpty()) pickFile(n)
+                    val n = f.text.toString().trim(); if (n.isNotEmpty()) onPick(n)
                 }.setNegativeButton("Annuler", null).show()
             }
         }.setNegativeButton("Annuler", null).show()
     }
 
-    private fun pickFile(acct: String) {
-        pendingAcct = acct
+    // Devine la banque d'après les colonnes du fichier
+    private fun guessAccount(text: String): String? {
+        val h = text.take(3000).lowercase()
+        return when {
+            "dateop" in h && "accountbalance" in h -> "Boursorama"
+            "détail de l'écriture" in h || "detail de l'ecriture" in h -> "Société Générale"
+            else -> null
+        }
+    }
+
+    private fun pickFile() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
         i.addCategory(Intent.CATEGORY_OPENABLE)
         i.type = "*/*"
@@ -209,22 +232,32 @@ class BudgetTab(private val a: Activity, private val st: Settings) {
         if (req != REQ) return
         val uri = intent?.data
         if (res != Activity.RESULT_OK || uri == null) return
-        val acct = pendingAcct
+        importUri(uri)
+    }
+
+    // Fichier choisi dans le sélecteur ou partagé depuis une autre appli
+    fun importUri(uri: Uri) {
         Toast.makeText(a, "Lecture du relevé…", Toast.LENGTH_SHORT).show()
         thread {
             val text = try { decode(a.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)) } catch (e: Exception) { "" }
             a.runOnUiThread {
                 if (text.isBlank()) { Toast.makeText(a, "Fichier illisible", Toast.LENGTH_LONG).show(); return@runOnUiThread }
-                post("/budget/import", JSONObject().put("text", text).put("acct", acct), 90000) { r ->
-                    if (r == null) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v33)", Toast.LENGTH_LONG).show(); return@post }
-                    if (r.has("error")) { a.dialogBuilder().setMessage(r.optString("error")).setPositiveButton("OK", null).show(); return@post }
-                    val im = r.optJSONObject("import")
-                    val read = im?.optInt("read") ?: 0
-                    val msg = if (read == 0) "Aucune opération reconnue dans ce fichier. Envoie-moi un extrait (sans nom ni IBAN) et j'adapte la lecture."
-                    else "$read opérations lues, " + (im?.optInt("added") ?: 0) + " nouvelles pour « $acct »." + (if (im?.optBoolean("balance") == true) " Le solde a été lu dans le fichier." else " Ce fichier ne contient pas le solde : touche le compte pour le saisir.")
-                    a.dialogBuilder().setTitle("Import").setMessage(msg).setPositiveButton("OK", null).show()
-                }
+                val g = guessAccount(text)
+                if (g != null) sendImport(text, g) else chooseAccount { sendImport(text, it) }
             }
+        }
+    }
+
+    private fun sendImport(text: String, acct: String) {
+        post("/budget/import", JSONObject().put("text", text).put("acct", acct), 90000) { r ->
+            if (r == null) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v33)", Toast.LENGTH_LONG).show(); return@post }
+            if (r.has("error")) { a.dialogBuilder().setMessage(r.optString("error")).setPositiveButton("OK", null).show(); return@post }
+            val im = r.optJSONObject("import")
+            val read = im?.optInt("read") ?: 0
+            if (read > 0) st.put("budLast", System.currentTimeMillis().toString())
+            val msg = if (read == 0) "Aucune opération reconnue dans ce fichier. Envoie-moi un extrait (sans nom ni IBAN) et j'adapte la lecture."
+            else "$read opérations lues, " + (im?.optInt("added") ?: 0) + " nouvelles pour « $acct »." + (if (im?.optBoolean("balance") == true) " Le solde a été lu dans le fichier." else " Ce fichier ne contient pas le solde : touche le compte pour le saisir si besoin.")
+            a.dialogBuilder().setTitle("Import").setMessage(msg).setPositiveButton("OK", null).show()
         }
     }
 }

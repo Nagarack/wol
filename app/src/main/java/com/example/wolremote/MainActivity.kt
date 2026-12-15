@@ -157,6 +157,7 @@ class MainActivity : Activity() {
         root.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP))
         setContentView(root)
         show(0)
+        BudgetReminder.schedule(this)
         if (savedInstanceState == null) handleIntent(intent)
         if (savedInstanceState == null) checkAutoAdd()
     }
@@ -229,6 +230,12 @@ class MainActivity : Activity() {
     // Raccourcis de l'icône et notifications : « Allumer » direct, « Éteindre » après confirmation
     private fun handleIntent(i: Intent?) {
         when (i?.action) {
+            "com.example.wolremote.BUDGET" -> { show(4); listTab.openBudget() }
+            Intent.ACTION_SEND, Intent.ACTION_VIEW -> {
+                @Suppress("DEPRECATION")
+                val uri: android.net.Uri? = if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM) else i.data
+                if (uri != null) { show(4); listTab.openBudget(); listTab.importUri(uri) }
+            }
             "com.example.wolremote.WAKE" -> act("/wake")
             "com.example.wolremote.SHUTDOWN" -> dialogBuilder().setMessage("Éteindre le PC ?")
                 .setPositiveButton("Éteindre") { _, _ -> act("/shutdown") }

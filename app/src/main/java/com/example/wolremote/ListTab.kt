@@ -64,4 +64,6 @@ class ListTab(private val a: Activity, private val st: Settings) {
     fun refresh() { when (sel) { 0 -> shop.refresh(); 1 -> cal.refresh(); 2 -> alc.refresh(); 3 -> wt.refresh(); else -> bud.refresh() } }
 
     fun onResult(req: Int, res: Int, data: android.content.Intent?) = bud.onResult(req, res, data)
+    fun openBudget() = pick(4)
+    fun importUri(uri: android.net.Uri) = bud.importUri(uri)
 }
