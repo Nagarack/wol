@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 34
+VERSION = 35
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1012,22 +1012,17 @@ def cal_report(date):
 
 def alc_search(q):
     """Recherche de boissons alcoolisées par marque dans Open Food Facts (degré et calories pour 100 ml)."""
-    url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
-        "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 40, "lc": "fr",
-        "fields": "product_name,brands,nutriments"}))
-    req = urllib.request.Request(url, headers={"User-Agent": "MonPC-Wol/1.0 (usage personnel)"})
-    res = json.loads(urllib.request.urlopen(req, timeout=15).read())
     out, seen = [], set()
-    for p in res.get("products", []):
+    for p in off_products(q, 40):
         n = p.get("nutriments", {})
         name = (p.get("product_name") or "").strip()
         try:
-            abv = float(n.get("alcohol_100g") or n.get("alcohol_value") or 0)
+            abv = float(n.get("alcohol_100g") or n.get("alcohol_value") or n.get("alcohol") or 0)
         except Exception:
             abv = 0
         if not name or abv <= 0 or abv > 96:
             continue
-        brand = (p.get("brands") or "").split(",")[0].strip()[:30]
+        brand = str(p.get("brands") or "").split(",")[0].strip()[:30]
         key = (name.lower(), brand.lower(), round(abv, 1))
         if key in seen:
             continue
@@ -1041,15 +1036,53 @@ def alc_search(q):
     return {"items": out}
 
 
+_off_cache = {}
+
+
+def off_products(q, size=20):
+    """Recherche Open Food Facts : moteur récent (search-a-licious) puis ancienne recherche, avec nouvel essai si le serveur est surchargé."""
+    key = (q.strip().lower(), size)
+    hit = _off_cache.get(key)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    hdr = {"User-Agent": "MonPC-Wol/1.0 (usage personnel)"}
+    fields = "code,product_name,brands,nutriments,serving_quantity"
+    urls = [("https://search.openfoodfacts.org/search?" + urllib.parse.urlencode({"q": q, "page_size": size, "fields": fields, "langs": "fr"}), "hits"),
+            ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({"search_terms": q, "search_simple": 1, "action": "process", "json": 1,
+                                                                                         "page_size": size, "lc": "fr", "fields": fields}), "products"),
+            ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({"search_terms": q, "search_simple": 1, "action": "process", "json": 1,
+                                                                                         "page_size": size, "lc": "fr", "fields": fields}), "products")]
+    last = None
+    for i, (url, k) in enumerate(urls):
+        try:
+            if i == 2:
+                time.sleep(2)
+            res = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=14).read())
+            prods = res.get(k) or res.get("products") or res.get("hits") or []
+            out = []
+            for p in prods:
+                if not isinstance(p, dict):
+                    continue
+                b = p.get("brands")
+                if isinstance(b, list):
+                    b = b[0] if b else ""
+                out.append({"product_name": p.get("product_name") or "", "brands": b or "", "nutriments": p.get("nutriments") or {},
+                            "serving_quantity": p.get("serving_quantity")})
+            if out:
+                _off_cache[key] = (time.time(), out)
+                return out
+            last = None
+        except Exception as e:
+            last = e
+    if last is not None:
+        raise RuntimeError("La base Open Food Facts est surchargée, réessaie dans quelques minutes (ou utilise « Décrire mon repas »).")
+    return []
+
+
 def cal_search(q):
     """Recherche gratuite d'aliments dans Open Food Facts (valeurs pour 100 g)."""
-    url = ("https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
-        "search_terms": q, "search_simple": 1, "action": "process", "json": 1, "page_size": 20, "lc": "fr",
-        "fields": "product_name,brands,nutriments,serving_quantity"}))
-    req = urllib.request.Request(url, headers={"User-Agent": "MonPC-Wol/1.0 (usage personnel)"})
-    res = json.loads(urllib.request.urlopen(req, timeout=15).read())
     out = []
-    for p in res.get("products", []):
+    for p in off_products(q, 20):
         n = p.get("nutriments", {})
         name = (p.get("product_name") or "").strip()
         kcal = n.get("energy-kcal_100g")
@@ -1061,7 +1094,7 @@ def cal_search(q):
             serv = float(p.get("serving_quantity") or 0)
         except Exception:
             serv = 0
-        out.append({"name": name[:70], "brand": (p.get("brands") or "").split(",")[0][:30], "kcal": round(float(kcal)),
+        out.append({"name": name[:70], "brand": str(p.get("brands") or "").split(",")[0][:30], "kcal": round(float(kcal)),
                     "p": round(float(n.get("proteins_100g") or 0), 1), "c": round(float(n.get("carbohydrates_100g") or 0), 1),
                     "f": round(float(n.get("fat_100g") or 0), 1), "serving": serv})
         if len(out) >= 12:
@@ -1668,7 +1701,7 @@ class WebHandler(BaseHTTPRequestHandler):
             try:
                 return self._json(200, alc_search((qq.get("q") or [""])[0][:80]))
             except Exception as e:
-                return self._json(200, {"items": [], "error": "Recherche impossible : " + str(e)[:100]})
+                return self._json(200, {"items": [], "error": (str(e) if isinstance(e, RuntimeError) else "Recherche impossible : " + str(e)[:100])})
         if self.path.startswith("/alc"):
             return self._json(200, alc_report())
         if self.path.startswith("/weight"):
@@ -1682,7 +1715,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 try:
                     return self._json(200, cal_search((q.get("q") or [""])[0][:80]))
                 except Exception as e:
-                    return self._json(200, {"items": [], "error": "Recherche impossible : " + str(e)[:100]})
+                    return self._json(200, {"items": [], "error": (str(e) if isinstance(e, RuntimeError) else "Recherche impossible : " + str(e)[:100])})
             date = (q.get("date") or [datetime.date.today().isoformat()])[0][:10]
             return self._json(200, cal_report(date))
         if self.path == "/docker/stack":
