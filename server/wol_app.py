@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 32
+VERSION = 33
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1260,6 +1260,296 @@ def weight_report():
     return {"profile": d.get("profile") or {}, "entries": sorted(d.get("entries", []), key=lambda e: e["date"])[-400:], "plan": weight_plan(d)}
 
 
+# ---------- Budget : relevés bancaires importés (CSV / OFX / QIF), stockés uniquement sur la tablette ----------
+BUDGET_FILE = os.path.expanduser("~/wol_budget.json")
+_CATS = [
+    ("Courses", ["carrefour", "leclerc", "auchan", "lidl", "intermarche", "monoprix", "franprix", "casino", "aldi", "picard", "biocoop", "supermarche", "super u", "u express", "cora", "netto"]),
+    ("Restaurants", ["restaurant", "resto", "mcdo", "mcdonald", "burger", "kfc", "uber eats", "ubereats", "deliveroo", "just eat", "kebab", "pizza", "boulang", "brasserie", "cafe ", "sushi", "subway", "quick"]),
+    ("Transport", ["sncf", "ratp", "navigo", "uber ", "bolt", "total", "esso", "bp ", "shell", "peage", "autoroute", "vinci", "essence", "carburant", "blablacar", "parking", "flixbus"]),
+    ("Abonnements", ["netflix", "spotify", "disney", "prime video", "amazon prime", "canal", "youtube", "apple.com", "google ", "free mobile", "freebox", "orange", "sfr", "bouygues", "edf", "engie", "assurance", "mutuelle", "navigo", "deezer", "openai", "anthropic", "icloud"]),
+    ("Logement", ["loyer", "syndic", "foncia", "ikea", "leroy merlin", "castorama", "bricorama"]),
+    ("Santé", ["pharmacie", "docteur", "medecin", "dentiste", "opticien", "hopital", "doctolib", "kine"]),
+    ("Loisirs", ["steam", "fnac", "cinema", "cine", "playstation", "xbox", "nintendo", "decathlon", "bar ", "pub ", "concert", "billetterie", "ticketmaster", "twitch"]),
+    ("Shopping", ["amazon", "zalando", "cdiscount", "vinted", "aliexpress", "shein", "h&m", "zara", "kiabi", "action ", "darty", "boulanger", "temu"]),
+    ("Retraits", ["retrait", "dab ", "distributeur"]),
+]
+
+
+def _cat_of(label, amount):
+    l = _norm(label)
+    if amount > 0:
+        if any(k in l for k in ("salaire", "paie", "virement de", "vir sepa recu", "caf ", "pole emploi", "france travail", "remboursement", "cpam")):
+            return "Revenus"
+        return "Entrées"
+    for name, keys in _CATS:
+        if any(k in l for k in keys):
+            return name
+    if "virement" in l or "vir " in l:
+        return "Virements"
+    return "Autres"
+
+
+def _num(s):
+    s = str(s).strip().replace("\u2212", "-").replace("\xa0", "").replace(" ", "").replace("€", "").replace("EUR", "")
+    if not s:
+        return None
+    neg = s.startswith("(") and s.endswith(")")
+    s = s.strip("()")
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    else:
+        s = s.replace(",", ".")
+    try:
+        v = float(s)
+    except Exception:
+        return None
+    return -v if neg else v
+
+
+def _date(s):
+    s = str(s).strip()
+    m = re.match(r"^(\d{4})[-/.]?(\d{2})[-/.]?(\d{2})", s)
+    if m and (len(s) == 8 or not re.match(r"^\d{2}[-/.]", s)):
+        y, mo, d = m.groups()
+    else:
+        m = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", s)
+        if not m:
+            return None
+        d, mo, y = m.groups()
+        if len(y) == 2:
+            y = "20" + y
+    try:
+        return datetime.date(int(y), int(mo), int(d)).isoformat()
+    except Exception:
+        return None
+
+
+def _parse_ofx(text):
+    tx, bal = [], None
+    acc = re.search(r"<ACCTID>([^<\r\n]*)", text, re.I)
+    suf = acc.group(1).strip()[-4:] if acc else ""
+    for blk in re.findall(r"<STMTTRN>(.*?)(?:</STMTTRN>|(?=<STMTTRN>)|$)", text, re.S | re.I):
+        g = lambda tag: (re.search(r"<" + tag + r">([^<\r\n]*)", blk, re.I) or [None, ""])[1].strip()
+        dt, amt = _date(g("DTPOSTED")), _num(g("TRNAMT"))
+        if dt and amt is not None:
+            tx.append({"date": dt, "label": (g("NAME") + " " + g("MEMO")).strip()[:90] or "Opération", "amount": amt, "suf": suf})
+    m = re.search(r"<LEDGERBAL>.*?<BALAMT>([^<\r\n]*).*?<DTASOF>([^<\r\n]*)", text, re.S | re.I)
+    if m and _num(m.group(1)) is not None and _date(m.group(2)):
+        bal = {"date": _date(m.group(2)), "amount": _num(m.group(1))}
+    return tx, ({suf: bal} if bal else {})
+
+
+def _parse_qif(text):
+    tx, cur = [], {}
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        c, v = ln[0], ln[1:].strip()
+        if c == "^":
+            if cur.get("date") and cur.get("amount") is not None:
+                tx.append({"date": cur["date"], "label": (cur.get("label") or "Opération")[:90], "amount": cur["amount"], "suf": ""})
+            cur = {}
+        elif c == "D":
+            cur["date"] = _date(v.replace("'", "/"))
+        elif c == "T" or c == "U":
+            cur["amount"] = _num(v)
+        elif c in "PM" and not cur.get("label"):
+            cur["label"] = v
+    return tx, {}
+
+
+def _parse_csv(text):
+    import csv
+    import io
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        return [], {}
+    # entête = première ligne contenant un mot-clé de date ET de montant/débit
+    hi = 0
+    for i, l in enumerate(lines[:30]):
+        n = _norm(l)
+        if "date" in n and any(k in n for k in ("montant", "debit", "credit", "amount")):
+            hi = i
+            break
+    sample = "\n".join(lines[hi:hi + 5])
+    delim = max(";,\t|", key=lambda d: sample.count(d))
+    rows = list(csv.reader(io.StringIO("\n".join(lines[hi:])), delimiter=delim))
+    head = [_norm(h).strip() for h in rows[0]]
+
+    def col(*keys, excl=()):
+        for i, h in enumerate(head):
+            if any(k in h for k in keys) and not any(e in h for e in excl):
+                return i
+        return None
+    c_date = col("date operation", "date d'operation", "date de l'operation", "date comptab", "date")
+    c_val = col("montant", "amount")
+    c_deb = col("debit")
+    c_cre = col("credit")
+    c_lab = col("libelle", "detail", "description", "label", "objet", "intitule", "nom")
+    c_bal = col("solde", "balance")
+    c_det = col("detail", "complement")
+    c_acc = col("accountnum", "numero de compte", "num compte")
+    c_cat = col("categoryparent", "categorie parent") if col("categoryparent", "categorie parent") is not None else col("category")
+    if c_det == c_lab:
+        c_det = None
+    if c_date is None or (c_val is None and c_deb is None and c_cre is None):
+        return [], {}
+    tx, bals = [], {}
+    for r in rows[1:]:
+        if len(r) <= c_date:
+            continue
+        d = _date(r[c_date])
+        if not d:
+            continue
+        if c_val is not None and len(r) > c_val and _num(r[c_val]) is not None:
+            a = _num(r[c_val])
+        else:
+            deb = _num(r[c_deb]) if c_deb is not None and len(r) > c_deb else None
+            cre = _num(r[c_cre]) if c_cre is not None and len(r) > c_cre else None
+            if deb is None and cre is None:
+                continue
+            a = (cre or 0) - abs(deb or 0)
+        lab = r[c_lab].strip() if c_lab is not None and len(r) > c_lab else ""
+        if c_det is not None and len(r) > c_det and r[c_det].strip() and r[c_det].strip() not in lab:
+            lab = (lab + " " + r[c_det].strip()).strip()
+        suf = r[c_acc].strip()[-4:] if c_acc is not None and len(r) > c_acc else ""
+        item = {"date": d, "label": re.sub(r"\s+", " ", lab or "Opération")[:90], "amount": round(a, 2), "suf": suf}
+        if c_cat is not None and len(r) > c_cat and r[c_cat].strip():
+            item["bank_cat"] = r[c_cat].strip()[:30]
+        tx.append(item)
+        if c_bal is not None and len(r) > c_bal and _num(r[c_bal]) is not None:
+            cur = bals.get(suf)
+            if cur is None or d >= cur["date"]:
+                bals[suf] = {"date": d, "amount": _num(r[c_bal])}
+    return tx, bals
+
+def budget_load():
+    try:
+        with open(BUDGET_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def budget_save(d):
+    tmp = BUDGET_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, BUDGET_FILE)
+    try:
+        os.chmod(BUDGET_FILE, 0o600)
+    except Exception:
+        pass
+
+
+def budget_import(text, acct="Compte"):
+    acct = (acct or "Compte").strip()[:30] or "Compte"
+    t = text.lstrip(chr(0xFEFF))
+    if re.search(r"<OFX>|<STMTTRN>", t, re.I):
+        tx, bals = _parse_ofx(t)
+    elif re.search(r"^!Type", t, re.M | re.I):
+        tx, bals = _parse_qif(t)
+    else:
+        tx, bals = _parse_csv(t)
+    multi = len({x.get("suf", "") for x in tx}) > 1
+    name = lambda suf: (acct + " ·" + suf if (multi and suf) else acct)
+    d = budget_load()
+    old = d.setdefault("tx", [])
+    seen = {}
+    for x in old:
+        k = (x.get("acct", ""), x["date"], x["label"], x["amount"])
+        seen[k] = seen.get(k, 0) + 1
+    new_seen, added = {}, 0
+    for x in tx:
+        ac = name(x.get("suf", ""))
+        k = (ac, x["date"], x["label"], round(x["amount"], 2))
+        new_seen[k] = new_seen.get(k, 0) + 1
+        if new_seen[k] > seen.get(k, 0):
+            cat = _cat_of(x["label"], x["amount"])
+            if x.get("bank_cat") and x["amount"] < 0:
+                cat = x["bank_cat"]
+            old.append({"id": int(time.time() * 1000) * 100 + added % 100, "acct": ac, "date": x["date"], "label": x["label"], "amount": round(x["amount"], 2), "cat": cat})
+            added += 1
+    old.sort(key=lambda x: (x["date"], x["id"]))
+    d["tx"] = old[-8000:]
+    anchors = d.setdefault("anchors", {})
+    for suf, bal in bals.items():
+        anchors[name(suf)] = bal
+    budget_save(d)
+    return {"read": len(tx), "added": added, "balance": bool(bals), "account": acct}
+
+
+def budget_report():
+    d = budget_load()
+    tx = d.get("tx", [])
+    cfg = d.get("cfg", {})
+    today = datetime.date.today()
+    last = tx[-1]["date"] if tx else None
+    anchors = d.get("anchors", {})
+    names = sorted({x.get("acct", "Compte") for x in tx} | set(anchors))
+    accounts, balance, missing = [], None, []
+    for n in names:
+        an = anchors.get(n)
+        mine = [x for x in tx if x.get("acct", "Compte") == n]
+        bal_n = (an["amount"] + sum(x["amount"] for x in mine if x["date"] > an["date"])) if an else None
+        accounts.append({"name": n, "balance": None if bal_n is None else round(bal_n, 2), "count": len(mine), "last": mine[-1]["date"] if mine else None})
+        if bal_n is None:
+            missing.append(n)
+        else:
+            balance = (balance or 0.0) + bal_n
+    # mois civils complets
+    months = {}
+    for x in tx:
+        m = x["date"][:7]
+        e = months.setdefault(m, {"in": 0.0, "out": 0.0})
+        if x["amount"] >= 0:
+            e["in"] += x["amount"]
+        else:
+            e["out"] += -x["amount"]
+    cur_m = today.isoformat()[:7]
+    full = sorted(m for m in months if m < cur_m)[-3:]
+    save = None
+    if full:
+        save = sum(months[m]["in"] - months[m]["out"] for m in full) / len(full)
+    mlist = [{"month": m, "in": round(months[m]["in"]), "out": round(months[m]["out"]), "net": round(months[m]["in"] - months[m]["out"])} for m in sorted(months)[-6:]]
+    # dépenses des 30 derniers jours par catégorie
+    since = (today - datetime.timedelta(days=30)).isoformat()
+    cats = {}
+    for x in tx:
+        if x["date"] >= since and x["amount"] < 0:
+            cats[x["cat"]] = cats.get(x["cat"], 0.0) - x["amount"]
+    cat_list = sorted(({"cat": k, "amount": round(v)} for k, v in cats.items()), key=lambda c: -c["amount"])
+    # liste d'achats : ordre (objectif prioritaire d'abord), achats cumulés, date estimée
+    reserve = float(cfg.get("reserve", 0) or 0)
+    avail = (balance - reserve) if balance is not None else None
+    items = [i for i in list_load() if not i.get("done") and float(i.get("price") or 0) > 0]
+    prio = cfg.get("prio")
+    items.sort(key=lambda i: (0 if i.get("id") == prio else 1))
+    wish, cum = [], 0.0
+    for i in items:
+        price = float(i["price"])
+        cum += price
+        st, when = "unknown", None
+        if avail is not None:
+            if avail >= cum:
+                st = "now"
+            elif save is not None and save > 0:
+                months_needed = (cum - avail) / save
+                when = (today + datetime.timedelta(days=int(months_needed * 30.44) + 1)).isoformat()
+                st = "later"
+            else:
+                st = "never"
+        wish.append({"id": i.get("id"), "name": i.get("name", ""), "price": price, "status": st, "when": when,
+                     "prio": i.get("id") == prio, "progress": (max(0.0, min(1.0, (avail or 0) / price)) if avail is not None else 0)})
+    return {"balance": None if balance is None else round(balance, 2), "reserve": reserve, "available": None if avail is None else round(avail, 2),
+            "save": None if save is None else round(save), "months": mlist, "cats": cat_list[:8], "wish": wish, "last": last, "count": len(tx),
+            "accounts": accounts, "missing": missing}
+
+
 # ---------- Alcool : consommations et profil (le calcul de l'alcoolémie est fait dans l'appli) ----------
 ALC_FILE = os.path.expanduser("~/wol_alc.json")
 
@@ -1559,6 +1849,36 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(404, {"message": "inconnu"})
                 alc_save(d)
                 return self._json(200, alc_report())
+            if self.path.startswith("/budget/"):
+                sub = self.path[8:]
+                if sub == "get":
+                    return self._json(200, budget_report())
+                if sub == "import":
+                    try:
+                        res = budget_import(str(data.get("text", ""))[:3000000], str(data.get("acct", "")))
+                    except Exception as e:
+                        return self._json(200, {"error": "Lecture impossible : " + str(e)[:100]})
+                    out = budget_report(); out["import"] = res
+                    return self._json(200, out)
+                d = budget_load()
+                if sub == "balance":
+                    amt = _num(data.get("amount", ""))
+                    ac = str(data.get("acct", "")).strip()
+                    if amt is None or not ac:
+                        return self._json(400, {"message": "montant ou compte invalide"})
+                    d.setdefault("anchors", {})[ac] = {"date": datetime.date.today().isoformat(), "amount": amt}
+                elif sub == "config":
+                    cfg = d.setdefault("cfg", {})
+                    if "reserve" in data:
+                        cfg["reserve"] = max(0.0, min(10 ** 7, float(data["reserve"] or 0)))
+                    if "prio" in data:
+                        cfg["prio"] = data["prio"] or None
+                elif sub == "clear":
+                    d = {"cfg": d.get("cfg", {})}
+                else:
+                    return self._json(404, {"message": "inconnu"})
+                budget_save(d)
+                return self._json(200, budget_report())
             if self.path.startswith("/weight/"):
                 sub = self.path[8:]
                 d = weight_load()
