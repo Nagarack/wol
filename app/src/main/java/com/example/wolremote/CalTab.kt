@@ -89,8 +89,9 @@ class CalTab(private val a: Activity, private val st: Settings) {
         card.addView(a.tv(if (over) "Objectif dépassé de " + fmt(kcal - goal) + " kcal" else "Reste " + fmt(goal - kcal) + " kcal", 13f, if (over) Pal.AMBER else Pal.GREEN))
         body.addView(card)
 
+        body.addView(a.btn("Décrire mon repas (ex : 2 œufs, 150 g de riz)", Pal.GREEN, 52) { describe() })
         val add = LinearLayout(a)
-        add.addView(a.btn("Chercher un aliment", Pal.BLUE, 52) { search() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.rightMargin = a.dp(4) })
+        add.addView(a.btn2("Chercher un aliment", Pal.FG, 52) { search() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.rightMargin = a.dp(4) })
         add.addView(a.btn2("Saisie manuelle", Pal.FG, 52) { manual() }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.leftMargin = a.dp(4) })
         body.addView(add)
 
@@ -128,7 +129,14 @@ class CalTab(private val a: Activity, private val st: Settings) {
             }
             body.addView(row)
         }
-        body.addView(a.btn2("Objectif quotidien : $goal kcal", Pal.MUTED, 44) { setGoal(goal) })
+        val auto = data.optBoolean("auto")
+        val plan = data.optJSONObject("plan")
+        if (auto && plan != null) {
+            body.addView(a.asCard(a.tv("Objectif calculé pour ton déficit : $goal kcal par jour maximum (dépense estimée " + plan.optInt("tdee") + " kcal, déficit " + plan.optInt("deficit") + " kcal)." +
+                (if (plan.optBoolean("limited")) " Plancher de sécurité appliqué : ton rythme visé est trop rapide." else "") + " Modifiable dans l'onglet Poids.", 12f, Pal.MUTED)))
+        } else {
+            body.addView(a.btn2("Objectif quotidien : $goal kcal (ou règle ton déficit dans l'onglet Poids)", Pal.MUTED, 44) { setGoal(goal) })
+        }
     }
 
     private fun setGoal(goal: Int) {
@@ -183,6 +191,43 @@ class CalTab(private val a: Activity, private val st: Settings) {
                     .put("p", Math.round(x.optDouble("p") * k * 10) / 10.0).put("c", Math.round(x.optDouble("c") * k * 10) / 10.0).put("f", Math.round(x.optDouble("f") * k * 10) / 10.0)
                 save(it)
             }.setNegativeButton("Annuler", null).show()
+    }
+
+    // ---------- Saisie en langage naturel ----------
+    private fun describe() {
+        val q = a.field("Ex : 2 œufs, 150 g de riz, 1 pomme, un yaourt", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        val b = LinearLayout(a); b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0); b.addView(q)
+        a.dialogBuilder().setTitle("Qu'as-tu mangé ?").setMessage("Sépare les aliments par des virgules. Sans quantité, une portion moyenne est comptée.").setView(b)
+            .setPositiveButton("Calculer") { _, _ -> val t = q.text.toString().trim(); if (t.isNotEmpty()) parse(t) }
+            .setNegativeButton("Annuler", null).show()
+    }
+
+    private fun parse(text: String) {
+        thread {
+            val r = try { Net.call("GET", st.tablet() + "/cal/parse?q=" + Net.enc(text), timeout = 10000) } catch (e: Exception) { null }
+            a.runOnUiThread {
+                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v27)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                val o = JSONObject(r.body)
+                val arr = o.optJSONArray("items") ?: JSONArray()
+                val unk = o.optJSONArray("unknown") ?: JSONArray()
+                val unknown = (0 until unk.length()).map { unk.getString(it) }
+                if (arr.length() == 0) {
+                    a.dialogBuilder().setMessage("Rien reconnu dans « $text ». Essaie « Chercher un aliment » (base Open Food Facts) ou la saisie manuelle.").setPositiveButton("OK", null).show()
+                    return@runOnUiThread
+                }
+                var tot = 0
+                val lines = StringBuilder()
+                for (i in 0 until arr.length()) { val x = arr.getJSONObject(i); tot += x.optInt("kcal"); lines.append("• ").append(x.str("name")).append(" (").append(x.str("qty")).append(") : ").append(x.optInt("kcal")).append(" kcal\n") }
+                lines.append("\nTotal : ").append(tot).append(" kcal")
+                if (unknown.isNotEmpty()) lines.append("\n\nNon reconnu (à ajouter à la main) : ").append(unknown.joinToString(", "))
+                a.dialogBuilder().setTitle("Ajouter ce repas ?").setMessage(lines.toString())
+                    .setPositiveButton("Ajouter") { _, _ ->
+                        post("/cal/save", JSONObject().put("date", dateStr()).put("items", arr)) { x ->
+                            if (x != null) { data = x; render() } else Toast.makeText(a, "Enregistrement impossible", Toast.LENGTH_LONG).show()
+                        }
+                    }.setNegativeButton("Annuler", null).show()
+            }
+        }
     }
 
     private fun manual() {

@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -23,7 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 26
+VERSION = 27
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -967,7 +968,9 @@ def cal_report(date):
     cfg = d.get("cfg", {})
     days = d.get("days", {})
     tot = sorted((k, int(sum(i.get("kcal", 0) for i in v))) for k, v in days.items())[-14:]
-    return {"date": date, "items": days.get(date, []), "goal": int(cfg.get("goal", 2000)), "haskey": bool(cfg.get("key")),
+    plan = weight_plan()
+    goal = plan["goal"] if plan else int(cfg.get("goal", 2000))
+    return {"date": date, "items": days.get(date, []), "goal": goal, "auto": bool(plan), "plan": plan,
             "recent": [{"date": k, "kcal": v} for k, v in tot]}
 
 
@@ -998,6 +1001,208 @@ def cal_search(q):
         if len(out) >= 12:
             break
     return {"items": out}
+
+
+# ---------- Saisie en langage naturel : "2 oeufs, 150 g de riz, 1 pomme" ----------
+# (alias, kcal/100g, protéines, glucides, lipides, grammes par unité, nom affiché)
+FOODS = [
+    (["oeuf", "oeuf dur", "oeuf au plat", "omelette"], 143, 12.6, 0.7, 9.5, 60, "Œuf"),
+    (["blanc d'oeuf"], 52, 11, 0.7, 0.2, 33, "Blanc d'œuf"),
+    (["jaune d'oeuf"], 322, 16, 3.6, 27, 17, "Jaune d'œuf"),
+    (["baguette"], 270, 9, 55, 1.2, 250, "Baguette"),
+    (["pain complet"], 250, 9, 45, 3, 30, "Pain complet"),
+    (["pain de mie"], 265, 8, 49, 3.5, 25, "Pain de mie"),
+    (["pain", "tartine"], 270, 9, 55, 1.2, 30, "Pain"),
+    (["pates", "spaghetti", "macaroni", "tagliatelle", "penne", "coquillette"], 158, 5.8, 31, 0.9, 180, "Pâtes cuites"),
+    (["riz"], 130, 2.7, 28, 0.3, 150, "Riz cuit"),
+    (["quinoa"], 120, 4.4, 21, 1.9, 150, "Quinoa cuit"),
+    (["lentille"], 116, 9, 20, 0.4, 150, "Lentilles cuites"),
+    (["pois chiche"], 164, 8.9, 27, 2.6, 150, "Pois chiches cuits"),
+    (["pomme de terre", "patate"], 86, 1.8, 20, 0.1, 150, "Pommes de terre cuites"),
+    (["puree"], 90, 2, 14, 3, 200, "Purée"),
+    (["frite"], 312, 3.4, 41, 15, 150, "Frites"),
+    (["blanc de poulet", "poulet", "escalope de poulet"], 165, 31, 0, 3.6, 120, "Poulet cuit"),
+    (["dinde", "escalope de dinde"], 135, 29, 0, 1.5, 120, "Dinde cuite"),
+    (["steak hache", "steak", "boeuf", "viande hachee"], 215, 20, 0, 15, 125, "Bœuf haché cuit"),
+    (["saucisse"], 300, 13, 2, 27, 75, "Saucisse"),
+    (["jambon blanc", "jambon"], 110, 19, 0.5, 3.5, 40, "Jambon blanc"),
+    (["jambon cru"], 230, 26, 0, 14, 25, "Jambon cru"),
+    (["saumon"], 208, 20, 0, 13, 130, "Saumon"),
+    (["thon"], 116, 26, 0, 1, 100, "Thon au naturel"),
+    (["crevette"], 99, 24, 0, 0.3, 100, "Crevettes"),
+    (["poisson"], 120, 22, 0, 3, 130, "Poisson"),
+    (["lait"], 46, 3.2, 4.8, 1.6, 250, "Lait demi-écrémé"),
+    (["yaourt", "yogourt", "yaourt nature"], 55, 4, 6, 1.5, 125, "Yaourt nature"),
+    (["fromage blanc"], 45, 7, 4, 0.2, 100, "Fromage blanc 0 %"),
+    (["camembert"], 300, 20, 0.5, 24, 30, "Camembert"),
+    (["emmental", "gruyere", "comte"], 380, 28, 0, 29, 30, "Emmental"),
+    (["fromage"], 350, 24, 1, 28, 30, "Fromage"),
+    (["beurre"], 740, 0.7, 0.6, 82, 10, "Beurre"),
+    (["huile d'olive", "huile"], 900, 0, 0, 100, 13, "Huile"),
+    (["mayonnaise", "mayo"], 680, 1, 1, 75, 15, "Mayonnaise"),
+    (["ketchup"], 100, 1, 24, 0.1, 15, "Ketchup"),
+    (["pomme"], 52, 0.3, 14, 0.2, 150, "Pomme"),
+    (["banane"], 90, 1.1, 20, 0.3, 120, "Banane"),
+    (["orange"], 47, 0.9, 12, 0.1, 150, "Orange"),
+    (["clementine", "mandarine"], 47, 0.8, 12, 0.2, 70, "Clémentine"),
+    (["raisin"], 70, 0.7, 17, 0.2, 100, "Raisin"),
+    (["fraise"], 33, 0.7, 7.7, 0.3, 100, "Fraises"),
+    (["poire"], 57, 0.4, 15, 0.1, 150, "Poire"),
+    (["kiwi"], 60, 1.1, 14, 0.5, 80, "Kiwi"),
+    (["avocat"], 160, 2, 9, 15, 150, "Avocat"),
+    (["compote"], 70, 0.3, 16, 0.2, 100, "Compote"),
+    (["tomate"], 18, 0.9, 3.9, 0.2, 120, "Tomate"),
+    (["carotte"], 41, 0.9, 10, 0.2, 80, "Carotte"),
+    (["salade", "laitue"], 15, 1.4, 2.9, 0.2, 50, "Salade verte"),
+    (["haricot vert"], 31, 1.8, 7, 0.2, 150, "Haricots verts"),
+    (["brocoli"], 34, 2.8, 7, 0.4, 150, "Brocoli"),
+    (["courgette"], 17, 1.2, 3, 0.3, 150, "Courgette"),
+    (["concombre"], 15, 0.7, 3.6, 0.1, 100, "Concombre"),
+    (["soupe"], 40, 1, 6, 1, 300, "Soupe de légumes"),
+    (["croissant"], 406, 8, 45, 21, 60, "Croissant"),
+    (["pain au chocolat"], 420, 7, 46, 23, 70, "Pain au chocolat"),
+    (["cereale", "muesli"], 380, 8, 78, 2, 40, "Céréales"),
+    (["flocon d'avoine", "avoine"], 370, 13, 60, 7, 40, "Flocons d'avoine"),
+    (["chocolat noir"], 540, 6, 50, 35, 6, "Chocolat noir"),
+    (["chocolat"], 535, 7.5, 57, 30, 6, "Chocolat au lait"),
+    (["nutella", "pate a tartiner"], 540, 6, 58, 31, 15, "Pâte à tartiner"),
+    (["confiture"], 250, 0.4, 60, 0.1, 20, "Confiture"),
+    (["miel"], 300, 0.3, 82, 0, 20, "Miel"),
+    (["sucre"], 400, 0, 100, 0, 5, "Sucre"),
+    (["biscuit", "gateau sec"], 450, 6, 70, 16, 10, "Biscuit"),
+    (["gateau", "cake"], 400, 5, 50, 20, 80, "Gâteau"),
+    (["glace"], 200, 3.5, 24, 11, 70, "Glace"),
+    (["chips"], 540, 6, 50, 35, 30, "Chips"),
+    (["amande"], 580, 21, 22, 50, 25, "Amandes"),
+    (["cacahuete"], 600, 26, 16, 49, 25, "Cacahuètes"),
+    (["noix"], 650, 15, 14, 65, 25, "Noix"),
+    (["pizza"], 250, 11, 33, 9, 350, "Pizza"),
+    (["burger", "hamburger"], 250, 13, 24, 11, 200, "Burger"),
+    (["sandwich", "sandwich jambon beurre"], 235, 10, 28, 9, 190, "Sandwich jambon-beurre"),
+    (["wrap", "tortilla"], 300, 8, 50, 7, 60, "Wrap"),
+    (["jus d'orange", "jus de fruit", "jus"], 45, 0.7, 10, 0.2, 200, "Jus d'orange"),
+    (["coca", "soda", "limonade", "boisson sucree"], 42, 0, 10.6, 0, 330, "Soda"),
+    (["cafe"], 2, 0.1, 0, 0, 150, "Café (sans sucre)"),
+    (["the"], 1, 0, 0.2, 0, 200, "Thé (sans sucre)"),
+]
+_SP = {"cuillere a soupe": 15, "cuilleres a soupe": 15, "cas": 15, "cuillere a cafe": 5, "cuilleres a cafe": 5, "cac": 5}
+_ML = {"g": 1, "gr": 1, "gramme": 1, "grammes": 1, "kg": 1000, "ml": 1, "cl": 10, "l": 1000, "litre": 1000, "litres": 1000}
+_NUM = {"un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "demi": 0.5, "demie": 0.5}
+
+
+def _norm(s):
+    import unicodedata
+    s = s.lower().replace("œ", "oe").replace("’", "'")
+    s = "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+    return s
+
+
+def _stem(w):
+    return w[:-1] if len(w) > 3 and w[-1] in "sx" else w
+
+
+def _find_food(txt):
+    words = [_stem(w) for w in re.findall(r"[a-z']+", txt)]
+    joined = " " + " ".join(words) + " "
+    best = None
+    for f in FOODS:
+        for al in f[0]:
+            a = " ".join(_stem(w) for w in re.findall(r"[a-z']+", al))
+            if (" " + a + " ") in joined or (a in words):
+                if best is None or len(a) > best[0]:
+                    best = (len(a), f)
+    return best[1] if best else None
+
+
+def cal_parse(text):
+    items, unknown = [], []
+    parts = re.split(r"[,;+\n]| et | avec ", _norm(text))
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        part = part.replace("1/2", "0.5")
+        m = re.match(r"^(\d+(?:[.,]\d+)?|un|une|deux|trois|quatre|cinq|six|demi|demie)?\s*"
+                     r"(cuilleres? a soupe|cuilleres? a cafe|cas|cac|kg|gr|g|gramme|grammes|ml|cl|litres?|l|verres?|bols?|tranches?|parts?|portions?|boules?|carres?|morceaux?|pieces?|poignees?)?(?=\s|$|\d)\s*(?:de |d'|du |des )?(.*)$", part)
+        n_s, unit, rest = (m.group(1), m.group(2), m.group(3)) if m else (None, None, part)
+        n = None
+        if n_s:
+            n = _NUM.get(n_s) if n_s in _NUM else float(n_s.replace(",", "."))
+        if n is None:
+            m2 = re.search(r"(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|cl|l)\b", rest)
+            if m2:
+                n, unit = float(m2.group(1).replace(",", ".")), m2.group(2)
+                rest = (rest[:m2.start()] + " " + rest[m2.end():]).strip()
+        f = _find_food(rest)
+        if not f:
+            unknown.append(part)
+            continue
+        alias, kcal, p, c, fat, unit_g, name = f
+        n = 1 if n is None else n
+        if unit in _ML:
+            g = n * _ML[unit]
+        elif unit and unit.startswith("cuiller") or unit in ("cas", "cac"):
+            g = n * (13 if "huile" in name.lower() else _SP.get(unit if unit in _SP else ("cuillere a cafe" if "cafe" in unit else "cuillere a soupe"), 15))
+        elif unit and unit.startswith("verre"):
+            g = n * 200
+        elif unit and unit.startswith("bol"):
+            g = n * 250
+        else:
+            g = n * unit_g
+        k = g / 100.0
+        items.append({"name": name, "qty": (("%g" % n) + " × " + str(unit_g) + " g" if (not unit and n != 1) else str(int(round(g))) + " g"),
+                      "kcal": int(round(kcal * k)), "p": round(p * k, 1), "c": round(c * k, 1), "f": round(fat * k, 1)})
+    return {"items": items, "unknown": unknown}
+
+
+# ---------- Poids et déficit calorique ----------
+WEIGHT_FILE = os.path.expanduser("~/wol_weight.json")
+
+
+def weight_load():
+    try:
+        with open(WEIGHT_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def weight_save(d):
+    tmp = WEIGHT_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, WEIGHT_FILE)
+
+
+def weight_plan(d=None):
+    """Calories maximales par jour pour perdre le poids visé au rythme choisi (Mifflin-St Jeor)."""
+    d = d if d is not None else weight_load()
+    pr = d.get("profile") or {}
+    ents = sorted(d.get("entries", []), key=lambda e: e["date"])
+    if not ents or not all(pr.get(k) for k in ("age", "cm", "act", "sex")):
+        return None
+    kg = float(ents[-1]["kg"])
+    bmr = 10 * kg + 6.25 * float(pr["cm"]) - 5 * float(pr["age"]) + (5 if pr["sex"] == "m" else -161)
+    tdee = bmr * float(pr["act"])
+    pace = float(pr.get("pace", 0.5))
+    goal = tdee - pace * 7700 / 7
+    floor = 1500 if pr["sex"] == "m" else 1200
+    limited = goal < floor
+    goal = max(goal, floor)
+    real_def = max(0.0, tdee - goal)
+    target = float(pr.get("target") or 0)
+    weeks = None
+    if target and kg > target and real_def > 0:
+        weeks = round((kg - target) / (real_def * 7 / 7700), 1)
+    return {"kg": kg, "bmr": round(bmr), "tdee": round(tdee), "goal": int(round(goal)), "deficit": int(round(real_def)), "limited": limited, "weeks": weeks}
+
+
+def weight_report():
+    d = weight_load()
+    return {"profile": d.get("profile") or {}, "entries": sorted(d.get("entries", []), key=lambda e: e["date"])[-400:], "plan": weight_plan(d)}
 
 
 # ---------- Alcool : consommations et profil (le calcul de l'alcoolémie est fait dans l'appli) ----------
@@ -1096,10 +1301,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"state": "unreachable"})
         if self.path.startswith("/alc"):
             return self._json(200, alc_report())
+        if self.path.startswith("/weight"):
+            return self._json(200, weight_report())
         if self.path.startswith("/cal"):
             import urllib.parse
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
+            if u.path == "/cal/parse":
+                return self._json(200, cal_parse((q.get("q") or [""])[0][:300]))
             if u.path == "/cal/search":
                 try:
                     return self._json(200, cal_search((q.get("q") or [""])[0][:80]))
@@ -1281,6 +1490,28 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(404, {"message": "inconnu"})
                 alc_save(d)
                 return self._json(200, alc_report())
+            if self.path.startswith("/weight/"):
+                sub = self.path[8:]
+                d = weight_load()
+                if sub == "profile":
+                    pr = d.setdefault("profile", {})
+                    for k, lo, hi in (("age", 14, 100), ("cm", 120, 230), ("act", 1.1, 2.0), ("target", 30, 250), ("pace", 0.1, 1.2)):
+                        if data.get(k) not in (None, ""):
+                            pr[k] = max(lo, min(hi, float(data[k])))
+                    if data.get("sex") in ("m", "f"):
+                        pr["sex"] = data["sex"]
+                elif sub == "add":
+                    day = str(data.get("date", datetime.date.today().isoformat()))[:10]
+                    kg = max(25.0, min(300.0, float(data.get("kg", 0))))
+                    ents = [e for e in d.get("entries", []) if e["date"] != day]
+                    ents.append({"date": day, "kg": round(kg, 1)})
+                    d["entries"] = sorted(ents, key=lambda e: e["date"])
+                elif sub == "delete":
+                    d["entries"] = [e for e in d.get("entries", []) if e["date"] != str(data.get("date", ""))]
+                else:
+                    return self._json(404, {"message": "inconnu"})
+                weight_save(d)
+                return self._json(200, weight_report())
             if self.path.startswith("/cal/"):
                 sub = self.path[5:]
                 d = cal_load()

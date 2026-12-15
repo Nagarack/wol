@@ -6,26 +6,27 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
 
-// Onglet « Listes » : Achats (liste de courses / projets) et Calories, avec un sélecteur en haut.
+// Onglet « Listes » : Achats, Calories, Alcool et Poids, avec un sélecteur en haut.
 class ListTab(private val a: Activity, private val st: Settings) {
     val view = LinearLayout(a)
     val shop = ShopTab(a, st)
     val cal = CalTab(a, st)
     val alc = AlcTab(a, st)
+    val wt = WeightTab(a, st)
     private val chips = ArrayList<TextView>()
-    private var sel = (st.get("listSub").toIntOrNull() ?: 0).coerceIn(0, 2)
+    private var sel = (st.get("listSub").toIntOrNull() ?: 0).coerceIn(0, 3)
 
     init {
         view.orientation = LinearLayout.VERTICAL
         val seg = LinearLayout(a)
         seg.setPadding(a.dp(20), a.dp(16), a.dp(20), a.dp(0))
-        for ((i, l) in listOf("Achats", "Calories", "Alcool").withIndex()) {
+        for ((i, l) in listOf("Achats", "Calories", "Alcool", "Poids").withIndex()) {
             val c = a.tv(l, 14f, Pal.MUTED)
             c.gravity = Gravity.CENTER
-            c.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9))
+            c.setPadding(a.dp(4), a.dp(9), a.dp(4), a.dp(9))
             c.setOnClickListener { pick(i) }
             val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
-            lp.rightMargin = if (i < 2) a.dp(8) else 0
+            lp.rightMargin = if (i < 3) a.dp(6) else 0
             seg.addView(c, lp)
             chips.add(c)
         }
@@ -34,6 +35,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
         frame.addView(shop.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(cal.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(alc.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(wt.view, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         view.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         pick(sel)
     }
@@ -44,6 +46,7 @@ class ListTab(private val a: Activity, private val st: Settings) {
         shop.view.visibility = if (i == 0) android.view.View.VISIBLE else android.view.View.GONE
         cal.view.visibility = if (i == 1) android.view.View.VISIBLE else android.view.View.GONE
         alc.view.visibility = if (i == 2) android.view.View.VISIBLE else android.view.View.GONE
+        wt.view.visibility = if (i == 3) android.view.View.VISIBLE else android.view.View.GONE
         for ((k, c) in chips.withIndex()) {
             c.setTextColor(if (k == i) Color.WHITE else Pal.MUTED)
             c.background = a.rounded(if (k == i) Pal.BLUE else Pal.CARD, 18, if (k == i) Pal.BLUE else Pal.BORDER)
@@ -51,5 +54,5 @@ class ListTab(private val a: Activity, private val st: Settings) {
         refresh()
     }
 
-    fun refresh() { when (sel) { 0 -> shop.refresh(); 1 -> cal.refresh(); else -> alc.refresh() } }
+    fun refresh() { when (sel) { 0 -> shop.refresh(); 1 -> cal.refresh(); 2 -> alc.refresh(); else -> wt.refresh() } }
 }
