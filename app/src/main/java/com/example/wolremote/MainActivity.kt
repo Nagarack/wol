@@ -43,6 +43,35 @@ class MainActivity : Activity() {
     private var current = -1
     private var dlSel = 0   // sous-onglet de « En cours » : 0 = téléchargements, 1 = qBittorrent
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var banner: TextView
+
+    // Bandeau d'état visible sur tous les onglets : tablette injoignable ou PC éteint (toucher = onglet PC)
+    private val bannerPoll = object : Runnable {
+        override fun run() {
+            thread {
+                var msg = ""
+                var col = Pal.MUTED
+                try {
+                    val r = Net.call("GET", st.tablet() + "/status", timeout = 4000)
+                    if (!JSONObject(r.body).getBoolean("online")) { msg = "PC éteint — touche pour l'allumer"; col = Pal.MUTED }
+                } catch (e: Exception) { msg = "Tablette injoignable — le serveur est peut-être arrêté"; col = Pal.AMBER }
+                runOnUiThread {
+                    if (!::banner.isInitialized) return@runOnUiThread
+                    banner.text = msg
+                    banner.setTextColor(col)
+                    banner.setBackgroundColor(Pal.CARD)
+                    banner.visibility = if (msg.isEmpty() || current == 0) View.GONE else View.VISIBLE
+                }
+            }
+            handler.postDelayed(this, 10000)
+        }
+    }
+
+    // Retour : on revient à l'onglet PC avant de quitter l'appli
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (current > 0) show(0) else super.onBackPressed()
+    }
 
     private val poll = object : Runnable {
         override fun run() {
@@ -110,12 +139,19 @@ class MainActivity : Activity() {
         }
         navs = list
 
+        banner = tv("", 13f, Pal.MUTED)
         val divider = View(this)
         divider.setBackgroundColor(Pal.BORDER)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Pal.BG)
+        banner.textSize = 13f
+        banner.gravity = Gravity.CENTER
+        banner.setPadding(dp(12), dp(8), dp(12), dp(8))
+        banner.visibility = View.GONE
+        banner.setOnClickListener { show(0) }
+        root.addView(banner, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(divider, LinearLayout.LayoutParams(MATCH, dp(1)))
         root.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -214,6 +250,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(poll)
+        handler.post(bannerPoll)
         updater.check()
         thread {
             try {
@@ -224,13 +261,14 @@ class MainActivity : Activity() {
         }
         if (st.get("kWatch") == "1" && st.get("kVac") != "1") WatchService.start(this)
     }
-    override fun onPause() { super.onPause(); handler.removeCallbacks(poll); settingsTab.persist() }
+    override fun onPause() { super.onPause(); handler.removeCallbacks(poll); handler.removeCallbacks(bannerPoll); settingsTab.persist() }
 
     private fun show(i: Int) {
         hideKeyboard()
         if (current == 5 && i != 5) settingsTab.persist()
         val changed = i != current
         current = i
+        if (::banner.isInitialized && i == 0) banner.visibility = View.GONE
         for ((k, v) in views.withIndex()) v.visibility = if (k == i) View.VISIBLE else View.GONE
         for ((k, t) in navs.withIndex()) {
             if (k == i) {
