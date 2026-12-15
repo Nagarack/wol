@@ -6,7 +6,7 @@ import org.json.JSONObject
 object ServerUpdate {
     const val RAW = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 
-    class Status(val latest: Int, val tablet: Int?, val agent: Int?) {
+    class Status(val latest: Int, val tablet: Int?, val agent: Int?, val agentErr: String = "") {
         val tabletOld: Boolean get() = tablet == null || tablet < latest
         val agentOld: Boolean get() = agent == null || agent < latest
     }
@@ -18,7 +18,12 @@ object ServerUpdate {
 
     fun check(st: Settings): Status {
         val latest = Net.call("GET", RAW + "VERSION?t=" + System.currentTimeMillis(), timeout = 10000).body.trim().toInt()
-        return Status(latest, ver(st.tablet() + "/version"), ver(st.tablet() + "/agent-version"))
+        var err = ""
+        val ag = try {
+            val r = Net.call("GET", st.tablet() + "/agent-version", timeout = 8000)
+            if (!r.ok) null else JSONObject(r.body).let { if (it.isNull("version")) { err = it.optString("error") + (if (it.has("target")) " (la tablette essaie " + it.optString("target") + ")" else ""); null } else it.optInt("version") }
+        } catch (e: Exception) { null }
+        return Status(latest, ver(st.tablet() + "/version"), ag, err)
     }
 
     private fun post(st: Settings, path: String): String = try {

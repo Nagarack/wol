@@ -24,7 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 30
+VERSION = 31
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1347,8 +1347,8 @@ class WebHandler(BaseHTTPRequestHandler):
             try:
                 with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/version", timeout=4) as r:
                     return self._json(200, json.loads(r.read()))
-            except Exception:
-                return self._json(200, {"version": None})
+            except Exception as e:
+                return self._json(200, {"version": None, "error": str(e)[:120], "target": f"{PC_IP}:{AGENT_PORT}"})
         if self.path == "/seen":
             return self._json(200, {"items": sorted(seen_load())})
         if self.path == "/list":

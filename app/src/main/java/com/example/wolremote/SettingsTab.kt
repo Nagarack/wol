@@ -224,7 +224,7 @@ class SettingsTab(private val a: Activity, private val st: Settings) {
                 val t = try {
                     val s = ServerUpdate.check(st)
                     "Dernière : v" + s.latest + "\nTablette : " + vtxt(s.tablet) + (if (s.tabletOld) "  (à mettre à jour)" else "  (à jour)") +
-                        "\nAgent du PC : " + vtxt(s.agent) + (if (s.agentOld) "  (à mettre à jour)" else "  (à jour)")
+                        "\nAgent du PC : " + (if (s.agent == null) "injoignable depuis la tablette" + (if (s.agentErr.isNotEmpty()) " : " + s.agentErr else "") else vtxt(s.agent) + (if (s.agentOld) "  (à mettre à jour)" else "  (à jour)"))
                 } catch (e: Exception) { "Vérification impossible : " + e.message }
                 a.runOnUiThread { srv.text = t }
             }
