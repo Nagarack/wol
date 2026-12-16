@@ -235,14 +235,66 @@ class AlcTab(private val a: Activity, private val st: Settings) {
     fun addDrink() = pickCategory()
 
     private fun pickCategory() {
-        val labels = cats.map { it.first } + "🔍 Chercher une marque" + "✏️ Saisie libre"
+        val labels = cats.map { it.first } + "🥃 Mélange alcool + soft" + "🔍 Chercher une marque" + "✏️ Saisie libre"
         a.dialogBuilder().setTitle("Quelle boisson ?").setItems(labels.toTypedArray()) { _, i ->
             when {
                 i < cats.size -> pickDrink(cats[i].first, cats[i].second)
-                i == cats.size -> searchBrand()
+                i == cats.size -> pickMix()
+                i == cats.size + 1 -> searchBrand()
                 else -> freeEntry()
             }
         }.setNegativeButton("Annuler", null).show()
+    }
+
+    // ---------- Mélanges : alcool + soft (whisky-coca, gin tonic, vodka-orange, panaché…) ----------
+    private class Mx(val name: String, val kcal: Double)
+    private val mixers = listOf(
+        Mx("Coca-Cola", 42.0), Mx("Coca zéro", 0.3), Mx("Orangina", 45.0), Mx("Tonic (Schweppes)", 34.0), Mx("Tonic zéro", 1.0),
+        Mx("Ginger ale", 35.0), Mx("Ginger beer", 40.0), Mx("Jus d'orange", 45.0), Mx("Jus de pomme", 46.0), Mx("Jus de cranberry", 50.0),
+        Mx("Jus d'ananas", 53.0), Mx("Limonade / Sprite", 40.0), Mx("Red Bull", 46.0), Mx("Eau (plate ou gazeuse)", 0.0))
+
+    private fun askCl(title: String, hint: String, cb: (Int) -> Unit) {
+        val f = a.field(hint, "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val b = LinearLayout(a); b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0); b.addView(f)
+        a.dialogBuilder().setTitle(title).setView(b)
+            .setPositiveButton("Suivant") { _, _ ->
+                val cl = f.text.toString().replace(',', '.').toDoubleOrNull() ?: return@setPositiveButton
+                if (cl > 0) cb(Math.round(cl * 10).toInt())
+            }.setNegativeButton("Annuler", null).show()
+    }
+
+    private fun pickMix() {
+        val bases = ArrayList<Pair<String, Dr>>()
+        for ((c, l) in cats) if (c == "Spiritueux" || c == "Pastis" || c == "Apéritif / liqueur")
+            for (d in l) if (d.abv >= 0 && !d.name.startsWith("Kir")) bases.add(c to d)
+        bases.add("Bière" to Dr("Bière blonde (5 %)", 5.0, listOf(Fmt("Galopin (12,5 cl)", 125), Fmt("Demi (25 cl)", 250), Fmt("Pinte (50 cl)", 500))))
+        a.dialogBuilder().setTitle("Mélange : l'alcool").setItems(bases.map { it.second.name }.toTypedArray()) { _, i ->
+            val (cat, base) = bases[i]
+            val bn = base.name.substringBefore(" (")
+            a.dialogBuilder().setTitle(bn + " + …").setItems(mixers.map { it.name }.toTypedArray()) { _, j ->
+                val mx = mixers[j]
+                val dl = base.fmts.map { it.label } + "Autre dose (en cl)"
+                a.dialogBuilder().setTitle("Quantité de " + bn.lowercase(Locale.FRANCE)).setItems(dl.toTypedArray()) { _, k ->
+                    val withDose = { dose: Int ->
+                        val totals = listOf(Fmt("Verre (20 cl)", 200), Fmt("Verre (25 cl)", 250), Fmt("Verre (30 cl)", 300), Fmt("Canette / bouteille (33 cl)", 330), Fmt("Grand verre (40 cl)", 400), Fmt("Pinte (50 cl)", 500)).filter { it.ml > dose }
+                        val tl = totals.map { it.label } + "Autre volume total (en cl)"
+                        a.dialogBuilder().setTitle("Volume total du verre").setItems(tl.toTypedArray()) { _, m ->
+                            if (m < totals.size) mixAdd(cat, base, bn, mx, dose, totals[m].ml)
+                            else askCl("Volume total", "Volume du verre (cl)") { tot -> if (tot > dose) mixAdd(cat, base, bn, mx, dose, tot) else Toast.makeText(a, "Le verre doit être plus grand que la dose d'alcool", Toast.LENGTH_LONG).show() }
+                        }.setNegativeButton("Annuler", null).show()
+                    }
+                    if (k < base.fmts.size) withDose(base.fmts[k].ml) else askCl("Dose d'alcool", "Dose (cl)") { withDose(it) }
+                }.setNegativeButton("Annuler", null).show()
+            }.setNegativeButton("Retour") { _, _ -> pickMix() }.show()
+        }.setNegativeButton("Retour") { _, _ -> pickCategory() }.show()
+    }
+
+    private fun mixAdd(cat: String, base: Dr, bn: String, mx: Mx, dose: Int, total: Int) {
+        val soft = total - dose
+        val abv = dose * base.abv / total
+        val baseRes = if (base.res >= 0) base.res else resFor(cat, base.name)
+        val res = (dose * baseRes + soft * mx.kcal) / total
+        finish(Dr(bn + " + " + mx.name.substringBefore(" (").substringBefore(" /") + " · " + fmtAbv(Math.round(abv * 10) / 10.0), abv, emptyList(), res), total, fmtCl(dose) + " + " + fmtCl(soft))
     }
 
     // Recherche d'une marque dans la base Open Food Facts (degré et calories pour 100 ml)
