@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 39
+VERSION = 40
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1126,6 +1126,19 @@ FOODS = [
     (["pain de mie"], 265, 8, 49, 3.5, 25, "Pain de mie"),
     (["pain", "tartine"], 270, 9, 55, 1.2, 30, "Pain"),
     (["pates", "spaghetti", "macaroni", "tagliatelle", "penne", "coquillette"], 158, 5.8, 31, 0.9, 180, "Pâtes cuites"),
+    (["gnocchi", "gnocchis"], 150, 3.5, 32, 0.6, 200, "Gnocchis (pomme de terre)"),
+    (["semoule", "couscous"], 112, 3.8, 23, 0.2, 150, "Semoule / couscous cuit"),
+    (["boulgour", "boulghour"], 83, 3.1, 18.6, 0.2, 150, "Boulgour cuit"),
+    (["nouille", "nouilles"], 138, 4.5, 25, 2.1, 180, "Nouilles cuites"),
+    (["polenta"], 70, 1.6, 15, 0.3, 200, "Polenta cuite"),
+    (["ravioli", "raviolis"], 95, 3.5, 14, 2.5, 250, "Ravioli en sauce"),
+    (["lasagne", "lasagnes"], 150, 8, 13, 7, 300, "Lasagnes bolognaise"),
+    (["croque-monsieur", "croque monsieur", "croque"], 260, 13, 22, 13, 150, "Croque-monsieur"),
+    (["champignon", "champignons"], 22, 3.1, 3.3, 0.3, 80, "Champignons"),
+    (["porc", "roti de porc", "roti de porc", "filet mignon"], 190, 27, 0, 9, 120, "Porc cuit"),
+    (["kebab"], 215, 12, 20, 9, 350, "Kebab (sandwich)"),
+    (["tacos"], 235, 11, 21, 11, 400, "Tacos"),
+    (["creme fraiche", "creme"], 292, 2.2, 2.9, 30, 15, "Crème fraîche"),
     (["riz"], 130, 2.7, 28, 0.3, 150, "Riz cuit"),
     (["quinoa"], 120, 4.4, 21, 1.9, 150, "Quinoa cuit"),
     (["lentille"], 116, 9, 20, 0.4, 150, "Lentilles cuites"),
