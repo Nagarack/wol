@@ -91,6 +91,7 @@ class CalTab(private val a: Activity, private val st: Settings) {
         body.addView(card)
 
         body.addView(a.btn("Décrire mon repas", Pal.GREEN, 52) { describe() })
+        body.addView(a.btn2("Aliment + grammes (calcul auto)", Pal.GREEN, 48) { weigh() }.also { (it.layoutParams as? LinearLayout.LayoutParams)?.topMargin = a.dp(8) })
         val add = LinearLayout(a)
         add.isBaselineAligned = false
         add.setPadding(0, a.dp(8), 0, 0)
@@ -183,12 +184,48 @@ class CalTab(private val a: Activity, private val st: Settings) {
         }
     }
 
+    // ---------- Aliment de la liste + poids en grammes : les calories sont calculées ----------
+    private fun weigh() {
+        val q = a.field("Aliment (vide = toute la liste)", "", InputType.TYPE_CLASS_TEXT)
+        val b = LinearLayout(a); b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0); b.addView(q)
+        a.dialogBuilder().setTitle("Quel aliment ?").setView(b)
+            .setPositiveButton("Voir") { _, _ -> foods(q.text.toString().trim()) }
+            .setNegativeButton("Annuler", null).show()
+    }
+
+    private fun foods(q: String) {
+        thread {
+            val r = try { Net.call("GET", st.tablet() + "/cal/foods?q=" + Net.enc(q), timeout = 10000) } catch (e: Exception) { null }
+            a.runOnUiThread {
+                if (r == null || !r.ok) { Toast.makeText(a, "Tablette injoignable ou pas à jour (v39)", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                val arr = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
+                val labels = (0 until arr.length()).map { val x = arr.getJSONObject(it); x.str("name") + " — " + x.optInt("kcal") + " kcal/100 g" } + (if (q.isNotEmpty()) listOf("🌐 Chercher « $q » en ligne") else emptyList())
+                if (labels.isEmpty()) { a.dialogBuilder().setMessage("Aucun aliment.").setPositiveButton("OK", null).show(); return@runOnUiThread }
+                a.dialogBuilder().setTitle(if (q.isEmpty()) "Tous les aliments" else "Résultats").setItems(labels.toTypedArray()) { _, i ->
+                    if (i < arr.length()) quantity(arr.getJSONObject(i)) else results(q)
+                }.setNegativeButton("Fermer", null).show()
+            }
+        }
+    }
+
     private fun quantity(x: JSONObject) {
         val serv = x.optDouble("serving", 0.0)
         val g = a.field("Quantité en grammes", if (serv > 0) fmt(serv) else "100", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         val b = LinearLayout(a); b.orientation = LinearLayout.VERTICAL; b.setPadding(a.dp(20), a.dp(8), a.dp(20), 0)
         b.addView(a.tv(x.str("name") + " : " + x.optInt("kcal") + " kcal pour 100 g" + (if (serv > 0) " (portion indiquée : " + fmt(serv) + " g)" else ""), 13f, Pal.MUTED))
         b.addView(g)
+        val live = a.tv("", 18f, Pal.GREEN).also { it.typeface = android.graphics.Typeface.DEFAULT_BOLD; it.setPadding(0, a.dp(8), 0, 0) }
+        b.addView(live)
+        fun upd() {
+            val q = g.text.toString().replace(',', '.').toDoubleOrNull()
+            live.text = if (q == null) "" else "= " + Math.round(x.optDouble("kcal") * q / 100.0) + " kcal"
+        }
+        g.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) { upd() }
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, bf: Int, c: Int) {}
+        })
+        upd()
         a.dialogBuilder().setTitle("Quantité").setView(b)
             .setPositiveButton("Ajouter") { _, _ ->
                 val q = g.text.toString().replace(',', '.').toDoubleOrNull() ?: return@setPositiveButton

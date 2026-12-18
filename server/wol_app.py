@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 38
+VERSION = 39
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1102,6 +1102,19 @@ def cal_search(q):
     return {"items": out}
 
 
+def cal_foods(q):
+    """Aliments de la table locale (instantané, sans internet), valeurs pour 100 g."""
+    words = [_stem(w) for w in re.findall(r"[a-z']+", _norm(q))]
+    out = []
+    for f in FOODS:
+        txt = " ".join(_stem(w) for w in re.findall(r"[a-z']+", _norm(" ".join(f[0]) + " " + f[6])))
+        toks = txt.split()
+        if all(any(t.startswith(w) for t in toks) for w in words):
+            out.append({"name": f[6], "brand": "", "kcal": round(f[1]), "p": f[2], "c": f[3], "f": f[4], "serving": f[5]})
+    out.sort(key=lambda x: x["name"].lower())
+    return {"items": out[:120]}
+
+
 # ---------- Saisie en langage naturel : "2 oeufs, 150 g de riz, 1 pomme" ----------
 # (alias, kcal/100g, protéines, glucides, lipides, grammes par unité, nom affiché)
 FOODS = [
@@ -1711,6 +1724,8 @@ class WebHandler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(u.query)
             if u.path == "/cal/parse":
                 return self._json(200, cal_parse((q.get("q") or [""])[0][:300]))
+            if u.path == "/cal/foods":
+                return self._json(200, cal_foods((q.get("q") or [""])[0][:60]))
             if u.path == "/cal/search":
                 try:
                     return self._json(200, cal_search((q.get("q") or [""])[0][:80]))
