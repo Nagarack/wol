@@ -32,6 +32,7 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
     private val sweepInfo = a.tv("Nettoyage…", 13f, Pal.MUTED)
     private val sweepBtns = LinearLayout(a)
     private var sweepAuto = false
+    private var purgeNext = false
 
     init {
         view.isFillViewport = true
@@ -75,7 +76,9 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
         thread {
             var r = client.torrents()
             val sw = try { val x = Net.call("GET", st.tablet() + "/torrents/status", timeout = 12000); if (x.ok) JSONObject(x.body) else null } catch (e: Exception) { null }
-            if (sw != null && r.err.isEmpty() && cleanOrphans(r.data, sw) > 0) r = client.torrents()
+            val purge = purgeNext
+            if (sw != null && r.err.isEmpty() && cleanOrphans(r.data, sw, purge) > 0) r = client.torrents()
+            if (purge) purgeNext = false
             a.runOnUiThread {
                 busy = false
                 render(r.data, r.err)
@@ -85,7 +88,7 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
     }
 
     // Retire de qBittorrent les torrents terminés dont les fichiers viennent d'être nettoyés (ou dont les fichiers manquent, si le nettoyage auto est actif)
-    private fun cleanOrphans(list: JSONArray, sw: JSONObject): Int {
+    private fun cleanOrphans(list: JSONArray, sw: JSONObject, purge: Boolean): Int {
         val recent = HashSet<String>()
         val rc = sw.optJSONArray("recent")
         if (rc != null) for (i in 0 until rc.length()) recent.add(rc.optString(i).lowercase(Locale.ROOT))
@@ -93,8 +96,10 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
         var n = 0
         for (i in 0 until list.length()) {
             val o = list.getJSONObject(i)
-            if (o.optDouble("progress", 0.0) < 1.0) continue
-            val gone = recent.contains(o.str("name").lowercase(Locale.ROOT)) || (auto && o.str("state") == "missingFiles")
+            val missing = o.str("state") == "missingFiles"
+            val listed = recent.contains(o.str("name").lowercase(Locale.ROOT))
+            // qBittorrent revérifie les fichiers supprimés : le torrent repasse à 0 % avec « Fichiers manquants »
+            val gone = (listed && (missing || o.optDouble("progress", 0.0) >= 1.0)) || ((auto || purge) && missing)
             if (gone && client.delete(o.str("hash"), false)) n++
         }
         return n
@@ -106,7 +111,16 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
                 val r = Net.call("POST", st.tablet() + path, json = j.put("pin", st.pin()).toString(), timeout = 25000)
                 if (r.ok) JSONObject(r.body).optString("message", "OK") else "Erreur " + r.code + (if (r.code == 404) " : mets à jour la tablette (v41)" else "")
             } catch (e: Exception) { "Tablette injoignable" }
-            a.runOnUiThread { Toast.makeText(a, m, Toast.LENGTH_LONG).show(); refresh() }
+            a.runOnUiThread {
+                Toast.makeText(a, m, Toast.LENGTH_LONG).show()
+                if (path == "/torrents/sweep" && !j.optBoolean("dry")) {
+                    // le nettoyage tourne sur le PC : on vide la liste qBittorrent une fois les fichiers partis
+                    purgeNext = true
+                    view.postDelayed({ purgeNext = true; refresh() }, 30000)
+                    view.postDelayed({ purgeNext = true; refresh() }, 90000)
+                }
+                refresh()
+            }
         }
     }
 
@@ -138,6 +152,11 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
             small("Nettoyer maintenant", Pal.RED) {
                 a.dialogBuilder().setMessage("Supprimer du dossier torrent les vidéos déjà présentes, à l'identique, dans D:\\Vidéos (Films / Séries), ainsi que les dossiers qui ne contiennent plus rien d'autre à garder ? C'est définitif.")
                     .setPositiveButton("Supprimer") { _, _ -> sweepCall("/torrents/sweep", JSONObject().put("dry", false)) }.setNegativeButton("Annuler", null).show()
+            }))
+        sweepBtns.addView(row(
+            small("Vider la liste (fichiers manquants)", Pal.GRAY) {
+                a.dialogBuilder().setMessage("Retirer de qBittorrent tous les torrents « Fichiers manquants » ? Leurs fichiers n'existent plus : rien d'autre n'est supprimé.")
+                    .setPositiveButton("Retirer") { _, _ -> purgeNext = true; refresh() }.setNegativeButton("Annuler", null).show()
             }))
         sweepBtns.addView(row(
             small(if (sweepAuto) "Désactiver le nettoyage auto" else "Activer le nettoyage auto", if (sweepAuto) Pal.GRAY else Pal.GREEN) {
