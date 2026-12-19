@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 40
+$agentVersion = 41
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -300,6 +300,92 @@ try {
 } catch { C "error" $_.Exception.Message }
 '@
 
+$sweepScript = @'
+param([int]$Dry = 0)
+# Nettoyage : supprime du dossier torrent les videos DEJA presentes a l'identique dans la bibliotheque (meme taille + meme contenu echantillonne)
+$tor = "D:\Downloads\Torrents"
+$e = [char]0xE9
+$libs = @(("D:\Vid" + $e + "os\Films"), ("D:\Vid" + $e + "os\S" + $e + "ries"))
+$log = "C:\wol\sweep.json"
+$recentF = "C:\wol\sweep_recent.json"
+$vidExt = @(".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".mpg", ".mpeg")
+$minSize = 30MB
+$res = [ordered]@{ ts = [int]((Get-Date -UFormat %s) -replace '[.,].*$', ''); dry = [bool]$Dry; state = "running"; files = 0; dirs = 0; bytes = [long]0; errors = 0; msg = ""; items = @(); tops = @() }
+function W { ($res | ConvertTo-Json -Compress -Depth 4) | Set-Content $log -Encoding UTF8 }
+function Same($a, $b) {
+    try {
+        $fa = [IO.File]::Open($a, 'Open', 'Read', 'ReadWrite'); $fb = [IO.File]::Open($b, 'Open', 'Read', 'ReadWrite')
+        try {
+            $len = $fa.Length
+            if ($len -ne $fb.Length) { return $false }
+            $n = 65536; $ba = New-Object byte[] $n; $bb = New-Object byte[] $n
+            $mid = [long][Math]::Max(0, [Math]::Floor($len / 2) - 32768)
+            $end = [long][Math]::Max(0, $len - $n)
+            foreach ($pos in @([long]0, $mid, $end)) {
+                $fa.Position = $pos; $fb.Position = $pos
+                $ra = $fa.Read($ba, 0, $n); $rb = $fb.Read($bb, 0, $n)
+                if ($ra -ne $rb) { return $false }
+                if ([Convert]::ToBase64String($ba, 0, $ra) -ne [Convert]::ToBase64String($bb, 0, $rb)) { return $false }
+            }
+            return $true
+        } finally { $fa.Close(); $fb.Close() }
+    } catch { return $false }
+}
+try {
+    if (-not (Test-Path -LiteralPath $tor)) { $res.state = "error"; $res.msg = "Dossier torrent introuvable"; W; exit }
+    foreach ($l in $libs) { if (-not (Test-Path -LiteralPath $l)) { $res.state = "error"; $res.msg = "Bibliotheque introuvable : $l"; W; exit } }
+    W
+    $idx = @{}
+    foreach ($l in $libs) {
+        Get-ChildItem -LiteralPath $l -Recurse -File -ErrorAction SilentlyContinue | Where-Object { ($vidExt -contains $_.Extension.ToLower()) -and $_.Length -ge $minSize } | ForEach-Object {
+            $k = [string]$_.Length
+            if (-not $idx.ContainsKey($k)) { $idx[$k] = New-Object System.Collections.ArrayList }
+            [void]$idx[$k].Add($_.FullName)
+        }
+    }
+    $torFull = (Get-Item -LiteralPath $tor).FullName.TrimEnd('\') + '\'
+    $now = Get-Date
+    $touched = @{}; $matched = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $tor -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if (-not $f.FullName.StartsWith($torFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (($vidExt -notcontains $f.Extension.ToLower()) -or $f.Length -lt $minSize) { continue }
+        if (($now - $f.LastWriteTime).TotalSeconds -lt 120) { continue }
+        $k = [string]$f.Length
+        if (-not $idx.ContainsKey($k)) { continue }
+        $ok = $false
+        foreach ($c in $idx[$k]) { if (Same $f.FullName $c) { $ok = $true; break } }
+        if (-not $ok) { continue }
+        $top = $f.FullName.Substring($torFull.Length).Split('\')[0]
+        if (-not $Dry) { try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { $res.errors++; continue } }
+        $touched[$top] = $true; $matched[$f.FullName] = $true
+        $res.files++; $res.bytes += [long]$f.Length
+        if ($res.items.Count -lt 30) { $res.items += $f.Name }
+    }
+    foreach ($top in @($touched.Keys)) {
+        $p = Join-Path $tor $top
+        if (-not (Test-Path -LiteralPath $p -PathType Container)) {
+            $res.tops += $top   # fichier video a la racine, supprime
+            continue
+        }
+        $keep = @(Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+            (-not $matched.ContainsKey($_.FullName)) -and ((($vidExt -contains $_.Extension.ToLower()) -and $_.Length -ge $minSize) -or $_.Name -like '*.!qB' -or $_.Name -like '*.part')
+        })
+        if ($keep.Count -gt 0) { continue }
+        $pf = (Get-Item -LiteralPath $p).FullName
+        if (-not $pf.StartsWith($torFull, [StringComparison]::OrdinalIgnoreCase) -or $pf.TrimEnd('\') -eq $torFull.TrimEnd('\')) { continue }
+        if (-not $Dry) { try { Remove-Item -LiteralPath $pf -Recurse -Force -ErrorAction Stop } catch { $res.errors++; continue } }
+        $res.dirs++; $res.tops += $top
+    }
+    if (-not $Dry -and $res.tops.Count -gt 0) {
+        $rec = @()
+        if (Test-Path $recentF) { try { $rec = @(Get-Content $recentF -Raw | ConvertFrom-Json) } catch { } }
+        $rec = @($rec + $res.tops) | Select-Object -Last 100
+        ConvertTo-Json -InputObject @($rec) -Compress | Set-Content $recentF -Encoding UTF8
+    }
+    $res.state = "done"; W
+} catch { $res.state = "error"; $res.msg = $_.Exception.Message; W }
+'@
+
 $l = New-Object System.Net.HttpListener
 $l.Prefixes.Add("http://+:$($cfg.port)/")
 $l.Start()
@@ -339,6 +425,13 @@ while ($l.IsListening) {
             if ($ctl -and $ctl.state -eq "running" -and ([int]((Get-Date -UFormat %s) -replace '[.,].*$','') - [int]$ctl.ts) -ge 600) { $ctl = [pscustomobject]@{ state = "error"; action = $ctl.action; msg = "Action interrompue (sans reponse), reessaie"; ts = $ctl.ts } }
             $text = (@{ engine = $eng; total = $tot; running = $run; down = @($down); ctl = $ctl } | ConvertTo-Json -Compress -Depth 4)
         }
+        elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/torrents/status") {
+            $sw = $null; $rc = @()
+            if (Test-Path "C:\wol\sweep.json") { try { $sw = Get-Content "C:\wol\sweep.json" -Raw | ConvertFrom-Json } catch { } }
+            if (Test-Path "C:\wol\sweep_recent.json") { try { $rc = @(Get-Content "C:\wol\sweep_recent.json" -Raw | ConvertFrom-Json) } catch { } }
+            $auto = [bool](Get-ScheduledTask -TaskName "WOL Nettoyage Torrents" -ErrorAction SilentlyContinue)
+            $text = (@{ auto = $auto; sweep = $sw; recent = @($rc); now = [int]((Get-Date -UFormat %s) -replace '[.,].*$', '') } | ConvertTo-Json -Compress -Depth 5)
+        }
         elseif ($c.Request.HttpMethod -eq "POST") {
             if ($c.Request.Headers["X-Secret"] -ne $cfg.secret) { $code = 403; $text = "interdit" }
             elseif ($path -eq "/shutdown") { $text = "extinction"; $doShutdown = $true }
@@ -363,6 +456,36 @@ while ($l.IsListening) {
             elseif ($path -eq "/screens/off") {
                 if (Get-ScheduledTask -TaskName "WOL Ecrans" -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName "WOL Ecrans"; $text = '{"result":"started"}' }
                 else { $text = '{"result":"notask"}' }
+            }
+            elseif ($path -eq "/torrents/sweep") {
+                $body = $null
+                try { $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json } catch { }
+                $dry = 0
+                if ($body -and $body.dry) { $dry = 1 }
+                $cur = $null
+                if (Test-Path "C:\wol\sweep.json") { try { $cur = Get-Content "C:\wol\sweep.json" -Raw | ConvertFrom-Json } catch { } }
+                if ($cur -and $cur.state -eq "running" -and ([int]((Get-Date -UFormat %s) -replace '[.,].*$', '') - [int]$cur.ts) -lt 1200) { $text = '{"result":"busy"}' }
+                else {
+                    if (-not (Test-Path "C:\wol")) { New-Item -ItemType Directory -Path "C:\wol" | Out-Null }
+                    Set-Content -Path "C:\wol\sweep.ps1" -Value $sweepScript -Encoding UTF8
+                    Start-Process -WindowStyle Hidden -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\wol\sweep.ps1", "-Dry", "$dry")
+                    $text = '{"result":"started"}'
+                }
+            }
+            elseif ($path -eq "/torrents/auto") {
+                $body = $null
+                try { $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json } catch { }
+                Unregister-ScheduledTask -TaskName "WOL Nettoyage Torrents" -Confirm:$false -ErrorAction SilentlyContinue
+                if ($body -and $body.on) {
+                    if (-not (Test-Path "C:\wol")) { New-Item -ItemType Directory -Path "C:\wol" | Out-Null }
+                    Set-Content -Path "C:\wol\sweep.ps1" -Value $sweepScript -Encoding UTF8
+                    $ta = New-ScheduledTaskAction -Execute "powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\wol\sweep.ps1"'
+                    $tt = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10) -RepetitionDuration (New-TimeSpan -Days 3650)
+                    $tp = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+                    $ts = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+                    Register-ScheduledTask -TaskName "WOL Nettoyage Torrents" -Action $ta -Trigger $tt -Principal $tp -Settings $ts | Out-Null
+                    $text = '{"result":"on"}'
+                } else { $text = '{"result":"off"}' }
             }
             elseif ($path -eq "/docker/ctl") {
                 $body = $null

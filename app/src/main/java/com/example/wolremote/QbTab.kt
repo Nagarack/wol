@@ -28,6 +28,10 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
     private val headDone = a.section("")
     private val listDone = LinearLayout(a)
     private var busy = false
+    private val sweepCard = a.card()
+    private val sweepInfo = a.tv("Nettoyage…", 13f, Pal.MUTED)
+    private val sweepBtns = LinearLayout(a)
+    private var sweepAuto = false
 
     init {
         view.isFillViewport = true
@@ -44,6 +48,13 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
         col.addView(headDone)
         listDone.orientation = LinearLayout.VERTICAL
         col.addView(listDone)
+        // Nettoyage : supprime du dossier torrent ce qui est déjà dans la bibliothèque vidéo
+        sweepCard.addView(a.tv("Nettoyage du dossier torrent", 16f, Pal.FG).also { it.typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        sweepInfo.setPadding(0, a.dp(6), 0, 0)
+        sweepCard.addView(sweepInfo)
+        sweepBtns.orientation = LinearLayout.VERTICAL
+        sweepCard.addView(sweepBtns)
+        col.addView(sweepCard)
         col.addView(a.btn("Ouvrir l'interface qBittorrent", Pal.GRAY) {
             thread {
                 val ok = st.reach(st.qbPort())
@@ -62,12 +73,78 @@ class QbTab(private val a: Activity, private val st: Settings, private val clien
         if (busy) return
         busy = true
         thread {
-            val r = client.torrents()
+            var r = client.torrents()
+            val sw = try { val x = Net.call("GET", st.tablet() + "/torrents/status", timeout = 12000); if (x.ok) JSONObject(x.body) else null } catch (e: Exception) { null }
+            if (sw != null && r.err.isEmpty() && cleanOrphans(r.data, sw) > 0) r = client.torrents()
             a.runOnUiThread {
                 busy = false
                 render(r.data, r.err)
+                showSweep(sw)
             }
         }
+    }
+
+    // Retire de qBittorrent les torrents terminés dont les fichiers viennent d'être nettoyés (ou dont les fichiers manquent, si le nettoyage auto est actif)
+    private fun cleanOrphans(list: JSONArray, sw: JSONObject): Int {
+        val recent = HashSet<String>()
+        val rc = sw.optJSONArray("recent")
+        if (rc != null) for (i in 0 until rc.length()) recent.add(rc.optString(i).lowercase(Locale.ROOT))
+        val auto = sw.optBoolean("auto", false)
+        var n = 0
+        for (i in 0 until list.length()) {
+            val o = list.getJSONObject(i)
+            if (o.optDouble("progress", 0.0) < 1.0) continue
+            val gone = recent.contains(o.str("name").lowercase(Locale.ROOT)) || (auto && o.str("state") == "missingFiles")
+            if (gone && client.delete(o.str("hash"), false)) n++
+        }
+        return n
+    }
+
+    private fun sweepCall(path: String, j: JSONObject) {
+        thread {
+            val m = try {
+                val r = Net.call("POST", st.tablet() + path, json = j.put("pin", st.pin()).toString(), timeout = 25000)
+                if (r.ok) JSONObject(r.body).optString("message", "OK") else "Erreur " + r.code + (if (r.code == 404) " : mets à jour la tablette (v41)" else "")
+            } catch (e: Exception) { "Tablette injoignable" }
+            a.runOnUiThread { Toast.makeText(a, m, Toast.LENGTH_LONG).show(); refresh() }
+        }
+    }
+
+    private fun showSweep(sw: JSONObject?) {
+        sweepBtns.removeAllViews()
+        if (sw == null || sw.has("error")) { sweepInfo.text = sw?.optString("error") ?: "Tablette ou PC injoignable."; return }
+        sweepAuto = sw.optBoolean("auto", false)
+        val x = sw.optJSONObject("sweep")
+        val sb = StringBuilder("Automatique : " + (if (sweepAuto) "activé (toutes les 10 min)" else "désactivé"))
+        if (x != null) {
+            val age = (sw.optLong("now") - x.optLong("ts")).coerceAtLeast(0)
+            val ago = if (age < 90) "à l'instant" else if (age < 5400) "il y a " + (age / 60) + " min" else "il y a " + (age / 3600) + " h"
+            val gb = fmtSize(x.optLong("bytes"))
+            when (x.optString("state")) {
+                "running" -> sb.append("\nEn cours…")
+                "error" -> sb.append("\nDernier passage en erreur : ").append(x.optString("msg"))
+                else -> {
+                    if (x.optBoolean("dry")) sb.append("\nSimulation ").append(ago).append(" : ").append(x.optInt("files")).append(" fichier(s) (").append(gb).append(") seraient supprimés")
+                    else sb.append("\nDernier passage ").append(ago).append(" : ").append(if (x.optInt("files") == 0) "rien à supprimer" else x.optInt("files").toString() + " fichier(s) supprimé(s) (" + gb + ")")
+                    if (x.optInt("errors") > 0) sb.append(" · ").append(x.optInt("errors")).append(" erreur(s)")
+                    val it = x.optJSONArray("items")
+                    if (x.optBoolean("dry") && it != null && it.length() > 0) { sb.append("\n"); for (i in 0 until Math.min(it.length(), 8)) sb.append("• ").append(it.optString(i)).append("\n") }
+                }
+            }
+        }
+        sweepInfo.text = sb.toString().trimEnd()
+        sweepBtns.addView(row(
+            small("Simuler", Pal.GRAY) { sweepCall("/torrents/sweep", JSONObject().put("dry", true)) },
+            small("Nettoyer maintenant", Pal.RED) {
+                a.dialogBuilder().setMessage("Supprimer du dossier torrent les vidéos déjà présentes, à l'identique, dans D:\\Vidéos (Films / Séries), ainsi que les dossiers qui ne contiennent plus rien d'autre à garder ? C'est définitif.")
+                    .setPositiveButton("Supprimer") { _, _ -> sweepCall("/torrents/sweep", JSONObject().put("dry", false)) }.setNegativeButton("Annuler", null).show()
+            }))
+        sweepBtns.addView(row(
+            small(if (sweepAuto) "Désactiver le nettoyage auto" else "Activer le nettoyage auto", if (sweepAuto) Pal.GRAY else Pal.GREEN) {
+                if (sweepAuto) sweepCall("/torrents/auto", JSONObject().put("on", false))
+                else a.dialogBuilder().setMessage("Toutes les 10 minutes, le PC supprimera du dossier torrent ce qui est déjà dans ta bibliothèque vidéo (contenu vérifié identique). C'est définitif. Activer ?")
+                    .setPositiveButton("Activer") { _, _ -> sweepCall("/torrents/auto", JSONObject().put("on", true)) }.setNegativeButton("Annuler", null).show()
+            }))
     }
 
     private fun fmtSize(b: Long): String =
