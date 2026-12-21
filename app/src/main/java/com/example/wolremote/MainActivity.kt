@@ -249,6 +249,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         settingsTab.onResult(requestCode, resultCode, data)
         listTab.onResult(requestCode, resultCode, data)
+        BazarrUpload.onResult(this, st, requestCode, resultCode, data)
     }
 
     private val power by lazy { PowerCard(this, st) }
