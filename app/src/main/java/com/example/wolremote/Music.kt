@@ -205,7 +205,7 @@ object Music {
                 var r: Resp? = null
                 for (k in 0 until 2) {
                     r = Net.call("GET", "https://musicbrainz.org/ws/2/release?fmt=json&limit=1&status=official&inc=recordings&release-group=" + Net.enc(rg), timeout = 20000,
-                        headers = mapOf("User-Agent" to "MonPC/3.78 (https://github.com/Nagarack/wol)"))
+                        headers = mapOf("User-Agent" to "MonPC/3.79 (https://github.com/Nagarack/wol)"))
                     if (r.ok) break
                     Thread.sleep(2500)
                 }
@@ -386,13 +386,15 @@ object Music {
     // Titre + artiste -> album (groupe de sorties MusicBrainz), en préférant l'album studio officiel.
     private fun mbAlbum(t: Track): Alb? {
         val clean = { s: String -> s.replace("\"", " ").replace("\\", " ") }
-        val q = "recording:\"" + clean(t.title) + "\"" + (if (t.artist.isNotEmpty()) " AND artist:\"" + clean(t.artist) + "\"" else "")
+        // « Titanium (feat. Sia) » -> « Titanium » ; « Satisfaction - Uk Radio Edit » -> « Satisfaction »
+        val title = t.title.replace(Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]"), "").replace(Regex("\\s+-\\s+.*$"), "").trim().ifEmpty { t.title }
+        val q = "recording:\"" + clean(title) + "\"" + (if (t.artist.isNotEmpty()) " AND artist:\"" + clean(t.artist) + "\"" else "")
         var r: Resp? = null
-        for (k in 0 until 2) {
+        for (k in 0 until 5) {
             r = Net.call("GET", "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=6&query=" + Net.enc(q), timeout = 20000,
-                headers = mapOf("User-Agent" to "MonPC/3.78 (https://github.com/Nagarack/wol)"))
+                headers = mapOf("User-Agent" to "MonPC/3.79 (https://github.com/Nagarack/wol)"))
             if (r.ok) break
-            Thread.sleep(2500)
+            Thread.sleep(3000L + k * 2000L)   // 503 = trop de requêtes : on patiente puis on réessaie
         }
         if (r == null || !r.ok) return null
         val recs = JSONObject(r.body).optJSONArray("recordings") ?: return null
