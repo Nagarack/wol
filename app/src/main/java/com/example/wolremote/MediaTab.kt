@@ -60,6 +60,7 @@ class MediaTab(private val a: Activity, private val st: Settings) {
             if (st.get("kBazarr").trim().isEmpty()) android.widget.Toast.makeText(a, "Ajoute d'abord la clé Bazarr dans Réglages", android.widget.Toast.LENGTH_LONG).show() else BazarrUpload.open(a, st)
         })
         val maint = a.foldable(col, "Maintenance", st, "maint", false)
+        maint.addView(a.rowItem("Installer la musique", "Ajoute Navidrome (écoute) et Lidarr (téléchargement) à Docker") { installMusic() })
         maint.addView(a.rowItem("Mettre à jour les conteneurs", "Sauvegarde puis mise à jour de Docker") { LibraryUi4.docker(a, st) })
         val links = a.foldable(col, "Ouvrir dans le navigateur", st, "links", false)
         links.addView(link("Jellyfin", 8096, Pal.PURPLE))
@@ -67,7 +68,39 @@ class MediaTab(private val a: Activity, private val st: Settings) {
         links.addView(link("Radarr", 7878, Pal.AMBER))
         links.addView(link("Sonarr", 8989, Pal.BLUE))
         links.addView(link("Bazarr", 6767, Pal.PURPLE))
+        links.addView(link("Navidrome (musique)", 4533, Pal.GREEN))
+        links.addView(link("Lidarr", 8686, Pal.GREEN))
         links.addView(link("qBittorrent", st.qbPort(), Pal.GREEN))
+    }
+
+    private fun installMusic() {
+        val b = a.dialogBuilder()
+        b.setTitle("Installer la musique ?")
+        b.setMessage("Sur le PC, crée le dossier D:\\Musique et ajoute Navidrome (port 4533) et Lidarr (port 8686) à ta pile Docker, via un fichier docker-compose.override.yml (rien d'existant n'est modifié). Le téléchargement des images prend quelques minutes.")
+        b.setPositiveButton("Installer") { _, _ ->
+            thread {
+                val m = try {
+                    val r = Net.call("POST", st.tablet() + "/music/install", json = org.json.JSONObject().put("pin", st.pin()).toString(), timeout = 25000)
+                    if (r.ok) org.json.JSONObject(r.body).optString("message", "OK") else "Erreur " + r.code + (if (r.code == 404) " : mets à jour la tablette (v42)" else "")
+                } catch (e: Exception) { "Tablette injoignable" }
+                a.runOnUiThread { android.widget.Toast.makeText(a, m, android.widget.Toast.LENGTH_LONG).show() }
+                if (!m.startsWith("Installation")) return@thread
+                var last = ""
+                for (i in 0 until 90) {
+                    Thread.sleep(8000)
+                    val r = try { Net.call("GET", st.tablet() + "/music/status") } catch (e: Exception) { null }
+                    val j = try { org.json.JSONObject(r!!.body) } catch (e: Exception) { null } ?: continue
+                    val state = j.optString("state"); val msg = j.optString("msg")
+                    if (state == "done" || state == "error") {
+                        a.runOnUiThread { android.widget.Toast.makeText(a, (if (state == "done") "✅ " else "⚠ ") + msg, android.widget.Toast.LENGTH_LONG).show() }
+                        return@thread
+                    }
+                    if (msg != last) { last = msg; a.runOnUiThread { android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_SHORT).show() } }
+                }
+            }
+        }
+        b.setNegativeButton("Annuler", null)
+        b.show()
     }
 
     private fun link(label: String, port: Int, color: Int): View =

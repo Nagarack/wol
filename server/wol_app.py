@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 41
+VERSION = 42
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1746,6 +1746,14 @@ class WebHandler(BaseHTTPRequestHandler):
                     return self._json(200, {"items": [], "error": (str(e) if isinstance(e, RuntimeError) else "Recherche impossible : " + str(e)[:100])})
             date = (q.get("date") or [datetime.date.today().isoformat()])[0][:10]
             return self._json(200, cal_report(date))
+        if self.path == "/music/status":
+            try:
+                with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/music/status", timeout=10) as r:
+                    return self._json(200, json.loads(r.read()))
+            except urllib.error.HTTPError as e:
+                return self._json(200, {"state": "error", "msg": "Mets à jour l'agent du PC (v42) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+            except Exception:
+                return self._json(200, {"state": "error", "msg": "PC injoignable"})
         if self.path == "/torrents/status":
             try:
                 with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/torrents/status", timeout=10) as r:
@@ -2030,6 +2038,18 @@ class WebHandler(BaseHTTPRequestHandler):
                 msgs = {"started": "Nettoyage lancé", "busy": "Un nettoyage est déjà en cours", "on": "Nettoyage automatique activé (toutes les 10 min)", "off": "Nettoyage automatique désactivé"}
                 r = res.get("result")
                 return self._json(200, {"ok": r in ("started", "on", "off"), "message": msgs.get(r, str(r))})
+            if self.path == "/music/install":
+                req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/music/install", data=b"", method="POST",
+                                             headers={"X-Secret": SECRET})
+                try:
+                    res = json.loads(urllib.request.urlopen(req, timeout=20).read())
+                except urllib.error.HTTPError as e:
+                    return self._json(200, {"ok": False, "message": "Mets à jour l'agent du PC (v42) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                except Exception:
+                    return self._json(200, {"ok": False, "message": "PC injoignable"})
+                msgs = {"started": "Installation lancée", "busy": "Une opération Docker est déjà en cours", "nodir": "Dossier docker compose introuvable"}
+                r = res.get("result")
+                return self._json(200, {"ok": r == "started", "message": msgs.get(r, str(r))})
             if self.path == "/docker/update":
                 req = urllib.request.Request(f"http://{PC_IP}:{AGENT_PORT}/docker/update", data=b"",
                                              method="POST", headers={"X-Secret": SECRET})

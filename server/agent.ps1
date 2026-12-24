@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 41
+$agentVersion = 42
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -139,6 +139,7 @@ $folder = "C:\Users\Baka\Desktop\Chroniques"
 $docker = "C:\Program Files\Docker\Docker\resources\bin\docker.exe"
 if (-not (Test-Path $docker)) { $docker = "docker" }
 $dstatus = "C:\wol\docker_status.json"
+$mstatus = "C:\wol\music.json"
 $ignore = @("explorer.exe","code.exe","notepad.exe","notepad++.exe","msedge.exe","chrome.exe","firefox.exe","conhost.exe","git.exe")
 
 function Get-GameProcs {
@@ -215,6 +216,78 @@ $dockerJob = {
         $upd = @(); foreach ($n in $after.Keys) { if ($before.ContainsKey($n) -and $before[$n] -ne $after[$n]) { $upd += $n } }
         St "done" $upd ""
     } catch { St "error" @() $_.Exception.Message }
+}
+
+# Installation de la musique : Navidrome (lecture) + Lidarr (telechargement) via un fichier docker-compose.override.yml
+$musicJob = {
+    param($docker, $dir, $file)
+    function M($s, $m) { (@{ state = $s; msg = $m } | ConvertTo-Json -Compress) | Set-Content $file -Encoding UTF8 }
+    try {
+        Set-Location $dir
+        $music = "D:/Musique"
+        if (-not (Test-Path "D:\Musique")) { New-Item -ItemType Directory -Path "D:\Musique" | Out-Null }
+        $ov = Join-Path $dir "docker-compose.override.yml"
+        if ((Test-Path $ov) -and -not ((Get-Content $ov -Raw) -match "WOL-MUSIC")) { M "error" "Un fichier docker-compose.override.yml existe deja : rien n'a ete modifie"; return }
+        M "running" "Recherche du dossier de telechargement"
+        $dl = "D:/Downloads/Torrents"; $dlt = "/downloads"
+        $qn = @(& $docker ps -a --format "{{.Names}}") | Where-Object { $_ -match "qbit" } | Select-Object -First 1
+        if ($qn) {
+            $i = (& $docker inspect $qn | ConvertFrom-Json)[0]
+            foreach ($mt in @($i.Mounts)) {
+                if ($mt.Type -eq "bind" -and $mt.Destination -ne "/config") {
+                    $src = [string]$mt.Source
+                    if ($src -match '^/(?:run/desktop/mnt/host|host_mnt|mnt)/([a-zA-Z])/(.*)$') { $src = $Matches[1].ToUpper() + ":/" + $Matches[2] }
+                    $dl = $src; $dlt = [string]$mt.Destination; break
+                }
+            }
+        }
+        $yml = @"
+# WOL-MUSIC : ajoute par l'appli Mon PC (supprime ce fichier pour retirer la musique)
+services:
+  navidrome:
+    image: deluan/navidrome:latest
+    container_name: navidrome
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    environment:
+      ND_SCANSCHEDULE: 1h
+      ND_LOGLEVEL: info
+      ND_SESSIONTIMEOUT: 720h
+    volumes:
+      - ./config/navidrome:/data
+      - type: bind
+        source: $music
+        target: /music
+        read_only: true
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    restart: unless-stopped
+    ports:
+      - "8686:8686"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Europe/Paris
+    volumes:
+      - ./config/lidarr:/config
+      - type: bind
+        source: $music
+        target: /music
+      - type: bind
+        source: $dl
+        target: $dlt
+"@
+        [IO.File]::WriteAllText($ov, $yml, (New-Object Text.UTF8Encoding $false))
+        M "running" "Telechargement des images (quelques minutes)"
+        & $docker compose pull navidrome lidarr 2>&1 | Out-Null
+        M "running" "Demarrage des conteneurs"
+        $o = (& $docker compose up -d navidrome lidarr 2>&1 | Out-String)
+        $names = @(& $docker ps --format "{{.Names}}")
+        if (($names -contains "navidrome") -and ($names -contains "lidarr")) { M "done" "Navidrome (4533) et Lidarr (8686) sont lances" }
+        else { M "error" ("Demarrage incomplet : " + $o.Trim().Substring(0, [Math]::Min(200, $o.Trim().Length))) }
+    } catch { M "error" $_.Exception.Message }
 }
 
 # ---- Controle de Docker depuis le telephone : pause / reprise / redemarrage de la pile, redemarrage du moteur ----
@@ -406,6 +479,9 @@ while ($l.IsListening) {
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/status") {
             if (Test-Path $dstatus) { $text = Get-Content $dstatus -Raw } else { $text = '{"state":"idle"}' }
         }
+        elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/music/status") {
+            if (Test-Path $mstatus) { $text = Get-Content $mstatus -Raw } else { $text = '{"state":"idle"}' }
+        }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/stack") {
             $eng = "hung"; $tot = 0; $run = 0; $down = @()
             $r = Invoke-DockerT 'ps -a --format "{{.Names}}|{{.State}}"' 8
@@ -520,6 +596,18 @@ while ($l.IsListening) {
                     else {
                         Get-Job | Remove-Job -Force -ErrorAction SilentlyContinue
                         Start-Job -ScriptBlock $ctlJob -ArgumentList $docker, $dir, $act, $dctl | Out-Null
+                        $text = '{"result":"started"}'
+                    }
+                }
+            }
+            elseif ($path -eq "/music/install") {
+                if (Get-Job -State Running -ErrorAction SilentlyContinue) { $text = '{"result":"busy"}' }
+                else {
+                    $dir = Get-ComposeDir
+                    if (-not $dir) { $text = '{"result":"nodir"}' }
+                    else {
+                        Get-Job | Remove-Job -Force -ErrorAction SilentlyContinue
+                        Start-Job -ScriptBlock $musicJob -ArgumentList $docker, $dir, $mstatus | Out-Null
                         $text = '{"result":"started"}'
                     }
                 }
