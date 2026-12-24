@@ -53,6 +53,8 @@ class MediaTab(private val a: Activity, private val st: Settings) {
         tools.addView(a.rowItem("Qualité et doublons", "Films sous 720p, titres en double") { LibraryUi2.quality(a, st) })
         tools.addView(a.rowItem("Sous-titres français", "Éléments qui n'en ont pas") { LibraryUi.subtitles(a, st) })
         tools.addView(a.rowItem("Meilleure qualité", "Chercher une version supérieure d'un film que tu as") { BetterQuality.open(a, st) })
+        tools.addView(a.rowItem("Chercher de la musique", "Albums et artistes, téléchargés par Lidarr dans D:\\Musique") { Music.search(a, st) })
+        tools.addView(a.rowItem("Playlist Spotify", "Coller un lien : les albums sont cherchés et téléchargés") { Music.playlist(a, st) })
         tools.addView(a.rowItem("Synchroniser les sous-titres", "Recaler un sous-titre décalé (Bazarr)") {
             if (st.get("kBazarr").trim().isEmpty()) android.widget.Toast.makeText(a, "Ajoute d'abord la clé Bazarr dans Réglages", android.widget.Toast.LENGTH_LONG).show() else BazarrSync.open(a, st)
         })

@@ -1,0 +1,333 @@
+package com.example.wolremote
+
+import android.app.Activity
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.concurrent.thread
+
+// Musique : recherche / téléchargement via Lidarr (comme Radarr et Sonarr), et import d'une playlist Spotify.
+object Music {
+    private const val PORT = 8686
+
+    private fun key(st: Settings) = st.get("kLidarr").trim()
+
+    fun ready(a: Activity, st: Settings): Boolean {
+        if (key(st).isEmpty()) {
+            Toast.makeText(a, "Ajoute d'abord la clé API de Lidarr dans Réglages", Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
+    }
+
+    private fun get(st: Settings, path: String, t: Int = 20000): Resp = Net.call("GET", st.base(PORT) + "/api/v1" + path, key(st), timeout = t)
+    private fun send(st: Settings, m: String, path: String, j: JSONObject, t: Int = 30000): Resp = Net.call(m, st.base(PORT) + "/api/v1" + path, key(st), j.toString(), t)
+
+    private class Prof(val quality: Int, val meta: Int, val root: String)
+
+    private fun profiles(st: Settings): Prof {
+        val q = get(st, "/qualityprofile"); if (!q.ok) throw Exception("Lidarr : profils de qualité illisibles (" + q.code + ")")
+        val m = get(st, "/metadataprofile"); if (!m.ok) throw Exception("Lidarr : profils de métadonnées illisibles (" + m.code + ")")
+        val r = get(st, "/rootfolder"); if (!r.ok) throw Exception("Lidarr : dossiers racine illisibles (" + r.code + ")")
+        val qa = JSONArray(q.body); val ma = JSONArray(m.body); val ra = JSONArray(r.body)
+        if (qa.length() == 0 || ma.length() == 0) throw Exception("Lidarr n'a aucun profil de qualité ou de métadonnées")
+        if (ra.length() == 0) throw Exception("Lidarr n'a pas de dossier racine : ajoute /music dans Lidarr (Réglages, Media Management)")
+        fun pick(arr: JSONArray, vararg names: String): Int {
+            for (n in names) for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); if (o.str("name").equals(n, true)) return o.optInt("id") }
+            return arr.getJSONObject(0).optInt("id")
+        }
+        return Prof(pick(qa, "Any", "Standard"), pick(ma, "Standard"), ra.getJSONObject(0).str("path"))
+    }
+
+    // Ajoute (ou relance) la recherche d'un album. Renvoie un message court.
+    private fun addAlbum(st: Settings, look: JSONObject, p: Prof): String {
+        val fid = look.str("foreignAlbumId")
+        val ex = get(st, "/album?foreignAlbumId=" + Net.enc(fid))
+        if (ex.ok) {
+            val arr = JSONArray(ex.body)
+            if (arr.length() > 0) {
+                val id = arr.getJSONObject(0).optInt("id")
+                send(st, "PUT", "/album/monitor", JSONObject().put("albumIds", JSONArray().put(id)).put("monitored", true))
+                val c = send(st, "POST", "/command", JSONObject().put("name", "AlbumSearch").put("albumIds", JSONArray().put(id)))
+                return if (c.ok) "Déjà dans Lidarr : recherche relancée" else "Recherche refusée (" + c.code + ")"
+            }
+        }
+        val body = JSONObject(look.toString())
+        body.remove("id")
+        body.put("monitored", true)
+        body.put("addOptions", JSONObject().put("addType", "automatic").put("searchForNewAlbum", true))
+        val art = body.optJSONObject("artist") ?: JSONObject()
+        art.put("qualityProfileId", p.quality)
+        art.put("metadataProfileId", p.meta)
+        art.put("rootFolderPath", p.root)
+        art.put("monitored", true)
+        art.put("addOptions", JSONObject().put("monitor", "none").put("searchForMissingAlbums", false))
+        body.put("artist", art)
+        val r = send(st, "POST", "/album", body)
+        return if (r.ok) "Ajouté, recherche en cours" else "Refusé (" + r.code + ") : " + r.body.take(160)
+    }
+
+    private fun addArtist(st: Settings, look: JSONObject, p: Prof): String {
+        val fid = look.str("foreignArtistId")
+        val ex = get(st, "/artist?foreignArtistId=" + Net.enc(fid))
+        if (ex.ok && JSONArray(ex.body).length() > 0) return "Déjà dans Lidarr"
+        val body = JSONObject(look.toString())
+        body.remove("id")
+        body.put("qualityProfileId", p.quality)
+        body.put("metadataProfileId", p.meta)
+        body.put("rootFolderPath", p.root)
+        body.put("monitored", true)
+        body.put("addOptions", JSONObject().put("monitor", "all").put("searchForMissingAlbums", true))
+        val r = send(st, "POST", "/artist", body)
+        return if (r.ok) "Discographie ajoutée, recherche en cours" else "Refusé (" + r.code + ") : " + r.body.take(160)
+    }
+
+    // ---------- Recherche d'albums / d'artistes ----------
+    fun search(a: Activity, st: Settings) {
+        if (!ready(a, st)) return
+        val body = LinearLayout(a); body.orientation = LinearLayout.VERTICAL
+        var artists = false
+        val modes = FlowRow(a, a.dp(8), a.dp(8))
+        val q = a.field("Artiste ou album", "")
+        q.imeOptions = EditorInfo.IME_ACTION_SEARCH
+        q.setSingleLine(true)
+        val info = a.tv("", 13f, Pal.MUTED); info.setPadding(0, a.dp(8), 0, 0)
+        val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
+        var gen = 0
+
+        fun chip(label: String, on: Boolean, f: () -> Unit) = a.tv(label, 13f, if (on) Pal.FG else Pal.MUTED).also {
+            it.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7)); it.background = a.rounded(if (on) Pal.BLUE else Pal.CARD2, 16, Pal.BORDER); it.setOnClickListener { f() }
+        }
+
+        fun status(row: LinearLayout, tv: TextView, f: () -> String) {
+            tv.text = "…"
+            thread {
+                val m = try { f() } catch (e: Exception) { "Erreur : " + (e.message ?: "inconnue") }
+                a.runOnUiThread { tv.text = m }
+            }
+        }
+
+        fun lookup() {
+            val t = q.text.toString().trim()
+            if (t.length < 2) return
+            a.hideKeyboard()
+            val my = ++gen
+            list.removeAllViews(); info.text = "Recherche…"
+            thread {
+                try {
+                    val r = get(st, (if (artists) "/artist/lookup?term=" else "/album/lookup?term=") + Net.enc(t), 30000)
+                    if (!r.ok) throw Exception("Lidarr : erreur " + r.code + (if (r.code == 401) " (clé API refusée)" else ""))
+                    val arr = JSONArray(r.body)
+                    a.runOnUiThread {
+                        if (my != gen) return@runOnUiThread
+                        info.text = if (arr.length() == 0) "Aucun résultat." else ""
+                        for (i in 0 until minOf(arr.length(), 25)) {
+                            val o = arr.getJSONObject(i)
+                            val c = a.card()
+                            val title = if (artists) o.str("artistName") else o.str("title")
+                            val tt = a.tv(title, 15f, Pal.FG); tt.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            c.addView(tt)
+                            val sub = if (artists) o.str("disambiguation").ifEmpty { o.str("artistType") }
+                            else o.optJSONObject("artist")?.str("artistName").orEmpty() + (o.str("releaseDate").take(4).let { if (it.isNotEmpty()) " · $it" else "" }) + (o.str("albumType").let { if (it.isNotEmpty()) " · $it" else "" })
+                            if (sub.isNotEmpty()) c.addView(a.tv(sub, 13f, Pal.MUTED))
+                            val res = a.tv("", 13f, Pal.GREEN)
+                            val btn = a.btn2(if (artists) "Télécharger toute la discographie" else "Télécharger cet album", Pal.FG, 44) {
+                                a.dialogBuilder().setMessage((if (artists) "Ajouter tous les albums de « $title » et lancer leur recherche ?" else "Ajouter « $title » et lancer la recherche ?"))
+                                    .setPositiveButton("Télécharger") { _, _ ->
+                                        status(c, res) { val p = profiles(st); if (artists) addArtist(st, o, p) else addAlbum(st, o, p) }
+                                    }.setNegativeButton("Annuler", null).show()
+                            }
+                            c.addView(btn); c.addView(res)
+                            list.addView(c)
+                        }
+                    }
+                } catch (e: Exception) {
+                    a.runOnUiThread { if (my == gen) info.text = "Erreur : " + (e.message ?: "Lidarr injoignable (PC éteint ?)") }
+                }
+            }
+        }
+        fun modeBar() {
+            modes.removeAllViews()
+            modes.addView(chip("Albums", !artists) { artists = false; modeBar(); lookup() })
+            modes.addView(chip("Artistes", artists) { artists = true; modeBar(); lookup() })
+        }
+        modeBar()
+        q.setOnEditorActionListener { _, _, _ -> lookup(); true }
+        body.addView(a.tv("Les albums choisis sont cherchés par Lidarr puis envoyés dans qBittorrent. Ils apparaissent dans « En cours » et se rangent dans D:\\Musique.", 13f, Pal.MUTED))
+        body.addView(modes); body.addView(q)
+        body.addView(a.btn2("Chercher", Pal.FG, 44) { lookup() })
+        body.addView(info); body.addView(list)
+        a.bigDialog("Chercher de la musique", body)
+    }
+
+    // ---------- Playlist Spotify ----------
+    private class Track(val title: String, val artist: String)
+    private class Alb(val rg: String, val title: String, val artist: String) { var n = 1 }
+
+    private fun playlistId(s: String): String? {
+        val m = Regex("playlist[/:]([A-Za-z0-9]{10,30})").find(s.trim()) ?: return null
+        return m.groupValues[1]
+    }
+
+    private fun findTracks(o: Any?): JSONArray? {
+        when (o) {
+            is JSONObject -> {
+                val t = o.optJSONArray("trackList")
+                if (t != null) return t
+                val it = o.keys()
+                while (it.hasNext()) { val r = findTracks(o.opt(it.next())); if (r != null) return r }
+            }
+            is JSONArray -> for (i in 0 until o.length()) { val r = findTracks(o.opt(i)); if (r != null) return r }
+        }
+        return null
+    }
+
+    private fun spotifyTracks(id: String): List<Track> {
+        val r = Net.call("GET", "https://open.spotify.com/embed/playlist/$id", timeout = 25000,
+            headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36", "Accept-Language" to "fr-FR,fr;q=0.9"))
+        if (!r.ok) throw Exception("Spotify : erreur " + r.code + " (playlist privée ou lien invalide ?)")
+        val m = Regex("<script id=\"__NEXT_DATA__\" type=\"application/json\">(.*?)</script>", RegexOption.DOT_MATCHES_ALL).find(r.body)
+            ?: throw Exception("Spotify : page illisible (le format a peut-être changé)")
+        val arr = findTracks(JSONObject(m.groupValues[1])) ?: throw Exception("Spotify : aucune liste de titres trouvée (playlist privée ?)")
+        val out = ArrayList<Track>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val t = o.str("title").trim(); val ar = o.str("subtitle").replace('\u00a0', ' ').split(",")[0].trim()
+            if (t.isNotEmpty()) out.add(Track(t, ar))
+        }
+        return out
+    }
+
+    // Titre + artiste -> album (groupe de sorties MusicBrainz), en préférant l'album studio officiel.
+    private fun mbAlbum(t: Track): Alb? {
+        val clean = { s: String -> s.replace("\"", " ").replace("\\", " ") }
+        val q = "recording:\"" + clean(t.title) + "\"" + (if (t.artist.isNotEmpty()) " AND artist:\"" + clean(t.artist) + "\"" else "")
+        var r: Resp? = null
+        for (k in 0 until 2) {
+            r = Net.call("GET", "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=6&query=" + Net.enc(q), timeout = 20000,
+                headers = mapOf("User-Agent" to "MonPC/3.77 (https://github.com/Nagarack/wol)"))
+            if (r.ok) break
+            Thread.sleep(2500)
+        }
+        if (r == null || !r.ok) return null
+        val recs = JSONObject(r.body).optJSONArray("recordings") ?: return null
+        var best: Alb? = null; var bestRank = 99
+        for (i in 0 until recs.length()) {
+            val rec = recs.getJSONObject(i)
+            if (rec.optInt("score", 0) < 85) continue
+            val rels = rec.optJSONArray("releases") ?: continue
+            for (j in 0 until rels.length()) {
+                val rel = rels.getJSONObject(j)
+                val rg = rel.optJSONObject("release-group") ?: continue
+                val prim = rg.str("primary-type")
+                val sec = rg.optJSONArray("secondary-types")?.length() ?: 0
+                val off = rel.str("status") == "Official"
+                val rank = when {
+                    prim == "Album" && sec == 0 && off -> 0
+                    prim == "Album" && sec == 0 -> 1
+                    prim == "EP" || prim == "Single" -> 2
+                    prim == "Album" -> 3
+                    else -> 4
+                }
+                if (rank < bestRank) { bestRank = rank; best = Alb(rg.str("id"), rg.str("title"), t.artist) }
+            }
+            if (bestRank == 0) break
+        }
+        return best
+    }
+
+    fun playlist(a: Activity, st: Settings) {
+        if (!ready(a, st)) return
+        val body = LinearLayout(a); body.orientation = LinearLayout.VERTICAL
+        val url = a.field("Lien de la playlist Spotify", "")
+        url.setSingleLine(true)
+        val info = a.tv("", 13f, Pal.MUTED); info.setPadding(0, a.dp(8), 0, 0)
+        val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
+        var cancel = false
+        var busy = false
+
+        fun ui(f: () -> Unit) { a.runOnUiThread { f() } }
+
+        fun addAll(albums: List<Alb>) {
+            list.removeAllViews()
+            info.text = "Ajout dans Lidarr…"
+            thread {
+                var ok = 0; var fail = 0; var done = 0
+                try {
+                    val p = profiles(st)
+                    for (al in albums) {
+                        if (cancel) break
+                        done++
+                        try {
+                            val lr = get(st, "/album/lookup?term=" + Net.enc("lidarr:" + al.rg), 30000)
+                            val arr = if (lr.ok) JSONArray(lr.body) else JSONArray()
+                            if (arr.length() == 0) { fail++ } else {
+                                val m = addAlbum(st, arr.getJSONObject(0), p)
+                                if (m.startsWith("Refus")) fail++ else ok++
+                            }
+                        } catch (e: Exception) { fail++ }
+                        val d = done
+                        ui { info.text = "Ajout dans Lidarr… $d / " + albums.size }
+                    }
+                    ui {
+                        info.text = "Terminé : $ok album(s) envoyés à Lidarr" + (if (fail > 0) ", $fail introuvable(s) ou refusé(s)" else "") + ".\nIls apparaissent dans « En cours » dès que Lidarr les a trouvés."
+                        busy = false
+                    }
+                } catch (e: Exception) { ui { info.text = "Erreur : " + (e.message ?: "inconnue"); busy = false } }
+            }
+        }
+
+        fun confirm(albums: List<Alb>, tracks: Int, missed: Int) {
+            list.removeAllViews()
+            info.text = "$tracks titres → " + albums.size + " album(s)" + (if (missed > 0) " ($missed titre(s) sans album trouvé)" else "") +
+                ". Lidarr télécharge des albums entiers, pas des titres seuls."
+            for (al in albums.take(60)) list.addView(a.tv("• " + al.artist + " — " + al.title + (if (al.n > 1) "  (" + al.n + " titres)" else ""), 13f, Pal.FG))
+            if (albums.size > 60) list.addView(a.tv("… et " + (albums.size - 60) + " autre(s)", 13f, Pal.MUTED))
+            if (albums.isNotEmpty()) list.addView(a.btn(if (albums.size == 1) "Télécharger cet album" else "Télécharger les " + albums.size + " albums", Pal.GREEN) {
+                a.dialogBuilder().setMessage("Envoyer " + albums.size + " album(s) à Lidarr ? Cela peut représenter plusieurs Go.")
+                    .setPositiveButton("Envoyer") { _, _ -> busy = true; addAll(albums) }.setNegativeButton("Annuler", null).show()
+            })
+            busy = false
+        }
+
+        fun analyse() {
+            if (busy) return
+            val id = playlistId(url.text.toString())
+            if (id == null) { info.text = "Ce lien ne ressemble pas à une playlist Spotify (open.spotify.com/playlist/…)."; return }
+            a.hideKeyboard()
+            busy = true; list.removeAllViews(); info.text = "Lecture de la playlist…"
+            thread {
+                try {
+                    val tr = spotifyTracks(id)
+                    if (tr.isEmpty()) throw Exception("La playlist est vide ou illisible.")
+                    val albums = LinkedHashMap<String, Alb>()
+                    val seen = HashSet<String>()
+                    var missed = 0; var n = 0
+                    val note = if (tr.size >= 100) " (Spotify ne montre que les 100 premiers titres)" else ""
+                    for (t in tr) {
+                        if (cancel) return@thread
+                        n++
+                        val k = (t.artist + "|" + t.title).lowercase()
+                        if (!seen.add(k)) continue
+                        val cur = n
+                        ui { info.text = "Recherche des albums… $cur / " + tr.size + note }
+                        val al = try { mbAlbum(t) } catch (e: Exception) { null }
+                        if (al == null) missed++ else { val ex = albums[al.rg]; if (ex != null) ex.n++ else albums[al.rg] = al }
+                        Thread.sleep(1100)   // MusicBrainz : une requête par seconde au maximum
+                    }
+                    ui { confirm(albums.values.toList(), tr.size, missed); if (note.isNotEmpty()) info.text = info.text.toString() + note }
+                } catch (e: Exception) { ui { info.text = "Erreur : " + (e.message ?: "inconnue"); busy = false } }
+            }
+        }
+
+        body.addView(a.tv("Colle le lien d'une playlist Spotify publique. L'appli retrouve l'album de chaque titre, te montre la liste, puis envoie les albums à Lidarr pour les télécharger.", 13f, Pal.MUTED))
+        body.addView(url)
+        body.addView(a.btn2("Analyser la playlist", Pal.FG, 44) { analyse() })
+        body.addView(info); body.addView(list)
+        val d = a.bigDialog("Playlist Spotify", body)
+        d.setOnDismissListener { cancel = true }
+    }
+}

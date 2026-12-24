@@ -24,6 +24,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
         var keyName = ""
         var n = 1
         var state = ""
+        var ver = "v3"
     }
 
     // « 00:08:29 » ou « 1.02:00:00 » -> « 8 min »
@@ -66,11 +67,11 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
         })
     }
 
-    private fun fetch(who: String, port: Int, keyName: String, items: MutableList<Item>, errs: MutableList<String>) {
+    private fun fetch(who: String, port: Int, keyName: String, items: MutableList<Item>, errs: MutableList<String>, ver: String = "v3") {
         val key = st.get(keyName)
         if (key.isEmpty()) { errs.add("$who : clé API manquante (Réglages)"); return }
         try {
-            val r = Net.call("GET", st.base(port) + "/api/v3/queue?pageSize=100", key, timeout = 8000)
+            val r = Net.call("GET", st.base(port) + "/api/$ver/queue?pageSize=100", key, timeout = 8000)
             if (!r.ok) { errs.add("$who : erreur " + r.code); return }
             val t = r.body.trim()
             val arr: JSONArray = if (t.startsWith("[")) JSONArray(t) else (JSONObject(t).optJSONArray("records") ?: JSONArray())
@@ -89,6 +90,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
                 it2.qid = o.optInt("id")
                 it2.port = port
                 it2.keyName = keyName
+                it2.ver = ver
                 items.add(it2)
             }
         } catch (e: Exception) {
@@ -108,6 +110,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
                 } else {
                     fetch("Radarr", 7878, "kRadarr", items, errs)
                     fetch("Sonarr", 8989, "kSonarr", items, errs)
+                    if (st.get("kLidarr").isNotEmpty()) fetch("Lidarr", 8686, "kLidarr", items, errs, "v1")
                     // Progression en direct depuis qBittorrent (Radarr/Sonarr ne se rafraîchissent que toutes les ~minutes)
                     if (items.isNotEmpty() && st.get("kQbUser").isNotEmpty()) {
                         val t = qb.torrents()
@@ -139,7 +142,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
                 busy = false
                 list.removeAllViews()
                 head.text = if (items.isEmpty()) "En cours" else "En cours (" + items.size + ")"
-                info.text = if (errs.isEmpty()) (if (items.isEmpty()) "Rien en téléchargement pour le moment.\nLes films et séries envoyés depuis Chercher apparaîtront ici." else "") else errs.joinToString("\n")
+                info.text = if (errs.isEmpty()) (if (items.isEmpty()) "Rien en téléchargement pour le moment.\nLes films, séries et albums envoyés apparaîtront ici." else "") else errs.joinToString("\n")
                 for (item in items) {
                     val c = a.card()
                     val tt = a.tv(if (item.title.contains(' ')) item.title else item.title.replace('.', ' '), 15f, Pal.FG)
@@ -149,7 +152,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
                     c.addView(a.progress(item.pct))
                     val fl = FlowRow(a, a.dp(6), a.dp(6))
                     fl.addView(a.badge(item.pct.toString() + " %", Pal.GREEN))
-                    fl.addView(a.badge(item.who, if (item.who == "Radarr") Pal.AMBER else Pal.BLUE))
+                    fl.addView(a.badge(item.who, if (item.who == "Radarr") Pal.AMBER else if (item.who == "Lidarr") Pal.GREEN else Pal.BLUE))
                     if (item.n > 1) fl.addView(a.badge(item.n.toString() + " épisodes", Pal.PURPLE))
                     if (item.extra.isNotEmpty()) fl.addView(a.badge(item.extra, Pal.MUTED))
                     if (item.state.isNotEmpty()) fl.addView(a.badge(item.state, Pal.AMBER))
@@ -161,7 +164,7 @@ class QueueTab(private val a: Activity, private val st: Settings, private val qb
                                 .setPositiveButton("Confirmer") { _, _ ->
                                     thread {
                                         val ok = try {
-                                            Net.call("DELETE", st.base(item.port) + "/api/v3/queue/" + item.qid + "?removeFromClient=true&blocklist=true", st.get(item.keyName), timeout = 15000).ok
+                                            Net.call("DELETE", st.base(item.port) + "/api/" + item.ver + "/queue/" + item.qid + "?removeFromClient=true&blocklist=true", st.get(item.keyName), timeout = 15000).ok
                                         } catch (e: Exception) { false }
                                         a.runOnUiThread { info.text = if (ok) "Retiré : une nouvelle recherche est lancée." else "Échec du retrait." }
                                     }
