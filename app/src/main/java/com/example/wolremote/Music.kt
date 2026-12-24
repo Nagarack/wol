@@ -205,7 +205,7 @@ object Music {
                 var r: Resp? = null
                 for (k in 0 until 2) {
                     r = Net.call("GET", "https://musicbrainz.org/ws/2/release?fmt=json&limit=1&status=official&inc=recordings&release-group=" + Net.enc(rg), timeout = 20000,
-                        headers = mapOf("User-Agent" to "MonPC/3.79 (https://github.com/Nagarack/wol)"))
+                        headers = mapOf("User-Agent" to "MonPC/3.80 (https://github.com/Nagarack/wol)"))
                     if (r.ok) break
                     Thread.sleep(2500)
                 }
@@ -392,13 +392,14 @@ object Music {
         var r: Resp? = null
         for (k in 0 until 5) {
             r = Net.call("GET", "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=6&query=" + Net.enc(q), timeout = 20000,
-                headers = mapOf("User-Agent" to "MonPC/3.79 (https://github.com/Nagarack/wol)"))
+                headers = mapOf("User-Agent" to "MonPC/3.80 (https://github.com/Nagarack/wol)"))
             if (r.ok) break
             Thread.sleep(3000L + k * 2000L)   // 503 = trop de requêtes : on patiente puis on réessaie
         }
         if (r == null || !r.ok) return null
         val recs = JSONObject(r.body).optJSONArray("recordings") ?: return null
-        var best: Alb? = null; var bestRank = 99
+        var best: Alb? = null; var bestKey = Int.MAX_VALUE; var bestDate = "9999"
+        val an = norm(t.artist)
         for (i in 0 until recs.length()) {
             val rec = recs.getJSONObject(i)
             if (rec.optInt("score", 0) < 85) continue
@@ -409,16 +410,24 @@ object Music {
                 val prim = rg.str("primary-type")
                 val sec = rg.optJSONArray("secondary-types")?.length() ?: 0
                 val off = rel.str("status") == "Official"
-                val rank = when {
+                var rank = when {
                     prim == "Album" && sec == 0 && off -> 0
                     prim == "Album" && sec == 0 -> 1
                     prim == "EP" || prim == "Single" -> 2
                     prim == "Album" -> 3
                     else -> 4
                 }
-                if (rank < bestRank) { bestRank = rank; best = Alb(rg.str("id"), rg.str("title"), t.artist) }
+                // Compilations « Various Artists » ou d'un autre artiste : on les évite ; on préfère l'album de l'artiste, le plus ancien
+                val ac = rel.optJSONArray("artist-credit")
+                var names = ""
+                if (ac != null) for (x in 0 until ac.length()) names += " " + ac.getJSONObject(x).str("name")
+                val nn = norm(names)
+                if (nn.contains("various") || rg.str("title").lowercase().let { it.contains("hits") || it.contains("best of") || it.contains("mtv") || it.contains("now that") || it.contains("this is ") }) rank += 5
+                else if (ac != null && an.isNotEmpty() && !nn.contains(an) && !an.contains(nn.trim())) rank += 3
+                val key = rank
+                val date = rel.str("date").ifEmpty { "9999" }
+                if (key < bestKey || (key == bestKey && date < bestDate)) { bestKey = key; bestDate = date; best = Alb(rg.str("id"), rg.str("title"), t.artist) }
             }
-            if (bestRank == 0) break
         }
         return best
     }
