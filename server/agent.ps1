@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 42
+$agentVersion = 43
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -229,10 +229,11 @@ $musicJob = {
         $ov = Join-Path $dir "docker-compose.override.yml"
         if ((Test-Path $ov) -and -not ((Get-Content $ov -Raw) -match "WOL-MUSIC")) { M "error" "Un fichier docker-compose.override.yml existe deja : rien n'a ete modifie"; return }
         M "running" "Recherche du dossier de telechargement"
-        $dl = "D:/Downloads/Torrents"; $dlt = "/downloads"
+        $dl = "D:/Downloads/Torrents"; $dlt = "/downloads"; $qsvc = ""
         $qn = @(& $docker ps -a --format "{{.Names}}") | Where-Object { $_ -match "qbit" } | Select-Object -First 1
         if ($qn) {
             $i = (& $docker inspect $qn | ConvertFrom-Json)[0]
+            $qsvc = [string]$i.Config.Labels.'com.docker.compose.service'
             foreach ($mt in @($i.Mounts)) {
                 if ($mt.Type -eq "bind" -and $mt.Destination -ne "/config") {
                     $src = [string]$mt.Source
@@ -279,13 +280,24 @@ services:
         source: $dl
         target: $dlt
 "@
+        if ($qsvc) {
+            $yml += @"
+
+  ${qsvc}:
+    volumes:
+      - type: bind
+        source: $music
+        target: /music
+"@
+        }
         [IO.File]::WriteAllText($ov, $yml, (New-Object Text.UTF8Encoding $false))
         M "running" "Telechargement des images (quelques minutes)"
         & $docker compose pull navidrome lidarr 2>&1 | Out-Null
         M "running" "Demarrage des conteneurs"
-        $o = (& $docker compose up -d navidrome lidarr 2>&1 | Out-String)
+        $targets = @("navidrome", "lidarr"); if ($qsvc) { $targets += $qsvc }
+        $o = (& $docker compose up -d @targets 2>&1 | Out-String)
         $names = @(& $docker ps --format "{{.Names}}")
-        if (($names -contains "navidrome") -and ($names -contains "lidarr")) { M "done" "Navidrome (4533) et Lidarr (8686) sont lances" }
+        if (($names -contains "navidrome") -and ($names -contains "lidarr")) { M "done" ("Navidrome (4533) et Lidarr (8686) sont lances" + $(if ($qsvc) { " ; qBittorrent voit D:\Musique" } else { "" })) }
         else { M "error" ("Demarrage incomplet : " + $o.Trim().Substring(0, [Math]::Min(200, $o.Trim().Length))) }
     } catch { M "error" $_.Exception.Message }
 }

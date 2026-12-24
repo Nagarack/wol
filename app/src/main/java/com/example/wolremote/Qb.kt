@@ -80,6 +80,13 @@ class QbClient(private val st: Settings) {
     fun pause(hash: String) = act(listOf("/api/v2/torrents/stop", "/api/v2/torrents/pause"), "hashes=" + Net.enc(hash))
     fun resume(hash: String) = act(listOf("/api/v2/torrents/start", "/api/v2/torrents/resume"), "hashes=" + Net.enc(hash))
     fun delete(hash: String, files: Boolean) = act(listOf("/api/v2/torrents/delete"), "hashes=" + Net.enc(hash) + "&deleteFiles=" + files)
+    fun files(hash: String): JSONArray = try {
+        val r = req("GET", "/api/v2/torrents/files?hash=" + Net.enc(hash))
+        if (r.ok) JSONArray(r.body) else JSONArray()
+    } catch (e: Exception) { JSONArray() }
+    fun filePrio(hash: String, ids: List<Int>, prio: Int): Boolean =
+        ids.isEmpty() || act(listOf("/api/v2/torrents/filePrio"), "hash=" + Net.enc(hash) + "&id=" + ids.joinToString("|") + "&priority=" + prio)
+    fun setLocation(hash: String, path: String) = act(listOf("/api/v2/torrents/setLocation"), "hashes=" + Net.enc(hash) + "&location=" + Net.enc(path))
     fun setDownloadLimit(bytes: Long) = act(listOf("/api/v2/transfer/setDownloadLimit"), "limit=$bytes")
 
     @Synchronized
