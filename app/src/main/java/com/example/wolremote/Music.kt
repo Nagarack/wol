@@ -205,7 +205,7 @@ object Music {
                 var r: Resp? = null
                 for (k in 0 until 2) {
                     r = Net.call("GET", "https://musicbrainz.org/ws/2/release?fmt=json&limit=1&status=official&inc=recordings&release-group=" + Net.enc(rg), timeout = 20000,
-                        headers = mapOf("User-Agent" to "MonPC/3.81 (https://github.com/Nagarack/wol)"))
+                        headers = mapOf("User-Agent" to "MonPC/3.82 (https://github.com/Nagarack/wol)"))
                     if (r.ok) break
                     Thread.sleep(2500)
                 }
@@ -428,7 +428,7 @@ object Music {
         var r: Resp? = null
         for (k in 0 until 5) {
             r = Net.call("GET", "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=6&query=" + Net.enc(q), timeout = 20000,
-                headers = mapOf("User-Agent" to "MonPC/3.81 (https://github.com/Nagarack/wol)"))
+                headers = mapOf("User-Agent" to "MonPC/3.82 (https://github.com/Nagarack/wol)"))
             if (r.ok) break
             Thread.sleep(3000L + k * 2000L)   // 503 = trop de requêtes : on patiente puis on réessaie
         }
@@ -468,6 +468,59 @@ object Music {
         return best
     }
 
+    // ---- Mode automatique : tout se déroule sans intervention (lancé depuis un service en arrière-plan) ----
+    @Volatile var autoStop = false
+    @Volatile var autoRunning = false
+    @Volatile var autoText = ""
+
+    fun runPlaylist(st: Settings, url: String, titlesOnly: Boolean, say: (String) -> Unit): String {
+        val id = playlistId(url) ?: return "Lien Spotify non reconnu."
+        autoStop = false
+        val tr = spotifyTracks(id)
+        if (tr.isEmpty()) return "La playlist est vide ou illisible (est-elle publique ?)."
+        val albums = LinkedHashMap<String, Alb>()
+        val missedList = ArrayList<Track>()
+        val seen = HashSet<String>()
+        var n = 0
+        for (t in tr) {
+            if (autoStop) return "Arrêté."
+            n++
+            if (!seen.add((t.artist + "|" + t.title).lowercase())) continue
+            say("Recherche des albums… $n / " + tr.size)
+            val al = try { mbAlbum(t) } catch (e: Exception) { null }
+            if (al == null) missedList.add(t) else { val ex = albums[al.rg]; if (ex != null) { ex.n++; ex.titles.addAll(al.titles) } else albums[al.rg] = al }
+            Thread.sleep(1100)
+        }
+        if (titlesOnly) {
+            val items = ArrayList<Triple<String, String, String>>()
+            for (al in albums.values) for (t in al.titles) items.add(Triple(al.artist, al.title, t))
+            for (t in missedList) items.add(Triple(t.artist, "", t.title))
+            return oneByOne(st, items, say) { autoStop }
+        }
+        val p = profiles(st)
+        var ok = 0; var fail = 0; var done = 0
+        for (al in albums.values) {
+            if (autoStop) return "Arrêté."
+            done++
+            say("Ajout dans Lidarr… $done / " + albums.size)
+            try {
+                val lr = get(st, "/album/lookup?term=" + Net.enc("lidarr:" + al.rg), 30000)
+                val arr = if (lr.ok) JSONArray(lr.body) else JSONArray()
+                if (arr.length() == 0) fail++ else if (addAlbum(st, arr.getJSONObject(0), p).startsWith("Refus")) fail++ else ok++
+            } catch (e: Exception) { fail++ }
+        }
+        return "Terminé : $ok album(s) envoyés à Lidarr" + (if (fail + missedList.size > 0) ", " + (fail + missedList.size) + " introuvable(s)" else "") + "."
+    }
+
+    fun startAuto(a: Activity, st: Settings, url: String, titlesOnly: Boolean): Boolean {
+        if (playlistId(url) == null) { Toast.makeText(a, "Ce lien ne ressemble pas à une playlist Spotify.", Toast.LENGTH_LONG).show(); return false }
+        if (autoRunning) { Toast.makeText(a, "Une playlist est déjà en cours de traitement.", Toast.LENGTH_LONG).show(); return false }
+        val i = android.content.Intent(a, MusicService::class.java).putExtra("url", url).putExtra("titles", titlesOnly)
+        if (android.os.Build.VERSION.SDK_INT >= 26) a.startForegroundService(i) else a.startService(i)
+        Toast.makeText(a, "C'est lancé : tout se déroule en arrière-plan (notification en haut).", Toast.LENGTH_LONG).show()
+        return true
+    }
+
     fun playlist(a: Activity, st: Settings) {
         if (!ready(a, st)) return
         val body = LinearLayout(a); body.orientation = LinearLayout.VERTICAL
@@ -477,6 +530,7 @@ object Music {
         val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
         var cancel = false
         var busy = false
+        var d0: android.app.AlertDialog? = null
 
         fun ui(f: () -> Unit) { a.runOnUiThread { f() } }
 
@@ -567,11 +621,15 @@ object Music {
             }
         }
 
-        body.addView(a.tv("Colle le lien d'une playlist Spotify publique. L'appli retrouve l'album de chaque titre, te montre la liste, puis envoie les albums à Lidarr pour les télécharger.", 13f, Pal.MUTED))
+        body.addView(a.tv("Colle le lien d'une playlist Spotify publique. Le mode automatique fait tout seul, en arrière-plan : lecture de la playlist, recherche de chaque titre, téléchargement.", 13f, Pal.MUTED))
         body.addView(url)
-        body.addView(a.btn2("Analyser la playlist", Pal.FG, 44) { analyse() })
+        body.addView(a.btn("Tout automatique : seulement les titres", Pal.GREEN) { if (startAuto(a, st, url.text.toString(), true)) d0?.dismiss() })
+        body.addView(a.btn2("Tout automatique : albums entiers", Pal.FG, 46) { if (startAuto(a, st, url.text.toString(), false)) d0?.dismiss() })
+        body.addView(a.btn2("Voir la liste avant de télécharger", Pal.FG, 46) { analyse() })
+        if (autoRunning) body.addView(a.btn2("Une playlist est en cours : " + autoText + " (arrêter)", Pal.RED, 46) { autoStop = true; Toast.makeText(a, "Arrêt demandé.", Toast.LENGTH_SHORT).show() })
         body.addView(info); body.addView(list)
         val d = a.bigDialog("Playlist Spotify", body)
+        d0 = d
         d.setOnDismissListener { cancel = true }
     }
 }
