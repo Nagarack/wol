@@ -205,7 +205,7 @@ object Music {
                 var r: Resp? = null
                 for (k in 0 until 2) {
                     r = Net.call("GET", "https://musicbrainz.org/ws/2/release?fmt=json&limit=1&status=official&inc=recordings&release-group=" + Net.enc(rg), timeout = 20000,
-                        headers = mapOf("User-Agent" to "MonPC/3.80 (https://github.com/Nagarack/wol)"))
+                        headers = mapOf("User-Agent" to "MonPC/3.81 (https://github.com/Nagarack/wol)"))
                     if (r.ok) break
                     Thread.sleep(2500)
                 }
@@ -249,24 +249,7 @@ object Music {
                 val terms = ArrayList<String>()
                 if (album.isNotEmpty()) terms.add((artist + " " + album).trim())
                 terms.add((artist + " " + track).trim())
-                val seen = HashSet<String>()
-                val rows = ArrayList<JSONObject>()
-                for (t in terms) {
-                    val r = Net.call("GET", st.base(9696) + "/api/v1/search?type=search&limit=100&categories=3000&query=" + Net.enc(t), pk, timeout = 90000)
-                    if (!r.ok) throw Exception("Prowlarr : erreur " + r.code)
-                    val arr = JSONArray(r.body)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        if (seen.add(o.str("guid")) && o.optInt("seeders", 0) > 0) rows.add(o)
-                    }
-                }
-                val tn = norm(track)
-                val an = norm(artist)
-                fun score(o: JSONObject): Int {
-                    val n = norm(o.str("title"))
-                    return (if (tn.isNotEmpty() && n.contains(tn)) 2000 else 0) + (if (an.isNotEmpty() && n.contains(an)) 1000 else 0) + minOf(o.optInt("seeders", 0), 999)
-                }
-                rows.sortByDescending { score(it) }
+                val rows = findReleases(st, terms, artist, track, album)
                 a.runOnUiThread {
                     if (cur() != my) return@runOnUiThread
                     info.text = if (rows.isEmpty()) "Aucun résultat avec des sources. Essaie un autre orthographe ou ajoute des indexeurs dans Prowlarr." else
@@ -294,60 +277,113 @@ object Music {
     // Envoie la sortie à qBittorrent via Prowlarr ; si `only` n'est pas vide, ne garde que le fichier de ce titre.
     private fun sendRelease(a: Activity, st: Settings, o: JSONObject, only: String, res: TextView) {
         res.text = "Envoi…"
-        fun say(m: String) { a.runOnUiThread { res.text = m } }
         thread {
-            try {
-                val qb = QbClient(st)
-                val before = HashSet<String>()
-                if (only.isNotEmpty()) { val b = qb.torrents(); for (i in 0 until b.data.length()) before.add(b.data.getJSONObject(i).str("hash").lowercase()) }
-                val body = JSONObject().put("guid", o.str("guid")).put("indexerId", o.optInt("indexerId")).toString()
-                val r = Net.call("POST", st.base(9696) + "/api/v1/search", st.get("kProwlarr").trim(), body, 40000)
-                if (!r.ok) { say("Échec Prowlarr (" + r.code + ") : " + r.body.take(120)); return@thread }
-                if (only.isEmpty()) { say("Envoyé à qBittorrent."); return@thread }
-                say("Envoyé. Récupération de la liste des fichiers…")
-                var h = ""
-                for (k in 0 until 20) {
-                    Thread.sleep(2000)
-                    val t = qb.torrents()
-                    for (i in 0 until t.data.length()) {
-                        val x = t.data.getJSONObject(i)
-                        if (x.str("hash").lowercase() !in before) { h = x.str("hash"); break }
-                    }
-                    if (h.isNotEmpty()) break
-                }
-                if (h.isEmpty()) { say("Envoyé, mais je ne retrouve pas le torrent dans qBittorrent : sélection impossible."); return@thread }
-                var files = JSONArray()
-                for (k in 0 until 40) {
-                    files = qb.files(h)
-                    if (files.length() > 0) break
-                    Thread.sleep(3000)
-                }
-                if (files.length() == 0) { say("Les fichiers ne sont pas encore connus (aucune source ?). Le torrent reste entier dans qBittorrent."); return@thread }
-                val tn = norm(only)
-                var keep = -1
-                val others = ArrayList<Int>()
-                for (i in 0 until files.length()) {
-                    val f = files.getJSONObject(i)
-                    val name = f.str("name")
-                    val idx = f.optInt("index", i)
-                    val base = norm(name.substringAfterLast('/').substringBeforeLast('.'))
-                    if (keep < 0 && audioExt.containsMatchIn(name) && tn.isNotEmpty() && (base == tn || base.contains(tn))) keep = idx else others.add(idx)
-                }
-                if (keep < 0) {
-                    qb.delete(h, true)
-                    say("Ce titre n'est pas dans ce torrent : il a été retiré de qBittorrent. Essaie une autre sortie.")
-                    return@thread
-                }
-                qb.filePrio(h, others, 0)
-                val saved = if (st.get("musicQb") == "1") qb.setLocation(h, "/music/Titres") else false
-                say("Seul ce titre est téléchargé" + (if (saved) ", dans D:\\Musique\\Titres." else ". (Pour le ranger dans D:\\Musique, relance « Installer la musique » dans Maintenance.)"))
-            } catch (e: Exception) { say("Erreur : " + (e.message ?: "inconnue")) }
+            val m = try { grab(st, o, only) { x -> a.runOnUiThread { res.text = x } }.second } catch (e: Exception) { "Erreur : " + (e.message ?: "inconnue") }
+            a.runOnUiThread { res.text = m }
         }
+    }
+
+    // Envoie une sortie à qBittorrent via Prowlarr ; si `only` n'est pas vide, ne garde que le fichier de ce titre.
+    // Renvoie (code, message) : code = "ok", "notfound" (titre absent du torrent, torrent retiré) ou "fail".
+    private fun grab(st: Settings, o: JSONObject, only: String, say: (String) -> Unit): Pair<String, String> {
+        val qb = QbClient(st)
+        val before = HashSet<String>()
+        if (only.isNotEmpty()) { val b = qb.torrents(); for (i in 0 until b.data.length()) before.add(b.data.getJSONObject(i).str("hash").lowercase()) }
+        val body = JSONObject().put("guid", o.str("guid")).put("indexerId", o.optInt("indexerId")).toString()
+        val r = Net.call("POST", st.base(9696) + "/api/v1/search", st.get("kProwlarr").trim(), body, 40000)
+        if (!r.ok) return Pair("fail", "Échec Prowlarr (" + r.code + ") : " + r.body.take(120))
+        if (only.isEmpty()) return Pair("ok", "Envoyé à qBittorrent.")
+        say("Envoyé. Récupération de la liste des fichiers…")
+        var h = ""
+        for (k in 0 until 20) {
+            Thread.sleep(2000)
+            val t = qb.torrents()
+            for (i in 0 until t.data.length()) {
+                val x = t.data.getJSONObject(i)
+                if (x.str("hash").lowercase() !in before) { h = x.str("hash"); break }
+            }
+            if (h.isNotEmpty()) break
+        }
+        if (h.isEmpty()) return Pair("fail", "Envoyé, mais je ne retrouve pas le torrent dans qBittorrent : sélection impossible.")
+        var files = JSONArray()
+        for (k in 0 until 40) {
+            files = qb.files(h)
+            if (files.length() > 0) break
+            Thread.sleep(3000)
+        }
+        if (files.length() == 0) return Pair("fail", "Les fichiers ne sont pas encore connus (aucune source ?). Le torrent reste entier dans qBittorrent.")
+        val tn = norm(only)
+        var keep = -1
+        val others = ArrayList<Int>()
+        for (i in 0 until files.length()) {
+            val f = files.getJSONObject(i)
+            val name = f.str("name")
+            val idx = f.optInt("index", i)
+            val base = norm(name.substringAfterLast('/').substringBeforeLast('.'))
+            if (keep < 0 && audioExt.containsMatchIn(name) && tn.isNotEmpty() && (base == tn || base.contains(tn))) keep = idx else others.add(idx)
+        }
+        if (keep < 0) {
+            qb.delete(h, true)
+            return Pair("notfound", "Ce titre n'est pas dans ce torrent : il a été retiré de qBittorrent. Essaie une autre sortie.")
+        }
+        qb.filePrio(h, others, 0)
+        val saved = if (st.get("musicQb") == "1") qb.setLocation(h, "/music/Titres") else false
+        return Pair("ok", "Seul ce titre est téléchargé" + (if (saved) ", dans D:\\Musique\\Titres." else ". (Pour le ranger dans D:\\Musique, relance « Installer la musique » dans Maintenance.)"))
+    }
+
+    // Cherche des sorties pour un titre (ou un album) sur Prowlarr, classées par pertinence.
+    private fun findReleases(st: Settings, terms: List<String>, artist: String, track: String, album: String): List<JSONObject> {
+        val pk = st.get("kProwlarr").trim()
+        val seen = HashSet<String>()
+        val rows = ArrayList<JSONObject>()
+        for (t in terms) {
+            val r = Net.call("GET", st.base(9696) + "/api/v1/search?type=search&limit=100&categories=3000&query=" + Net.enc(t), pk, timeout = 90000)
+            if (!r.ok) throw Exception("Prowlarr : erreur " + r.code)
+            val arr = JSONArray(r.body)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (seen.add(o.str("guid")) && o.optInt("seeders", 0) > 0) rows.add(o)
+            }
+        }
+        val tn = norm(track); val an = norm(artist); val bn = norm(album)
+        fun score(o: JSONObject): Int {
+            val n = norm(o.str("title"))
+            val gb = o.optDouble("size", 0.0) / 1073741824.0
+            return (if (tn.isNotEmpty() && n.contains(tn)) 2000 else 0) + (if (bn.isNotEmpty() && n.contains(bn)) 1500 else 0) + (if (an.isNotEmpty() && n.contains(an)) 1000 else 0) +
+                minOf(o.optInt("seeders", 0), 99) - (if (gb > 2.0) 800 else 0)
+        }
+        return rows.sortedByDescending { score(it) }
+    }
+
+    // Playlist -> un fichier par titre : cherche l'album, garde uniquement le titre voulu.
+    private fun oneByOne(st: Settings, items: List<Triple<String, String, String>>, say: (String) -> Unit, stop: () -> Boolean): String {
+        var ok = 0; var miss = 0; var n = 0
+        for ((artist, album, title) in items) {
+            if (stop()) break
+            n++
+            val label = "$n / " + items.size + " · " + title
+            try {
+                val terms = ArrayList<String>()
+                if (album.isNotEmpty()) terms.add("$artist $album")
+                terms.add("$artist $title")
+                say("$label : recherche…")
+                val cands = findReleases(st, terms, artist, title, album).take(3)
+                var done = false
+                for (c in cands) {
+                    if (stop()) break
+                    val r = grab(st, c, title) { x -> say("$label : $x") }
+                    if (r.first == "ok") { done = true; break }
+                    if (r.first == "fail") break
+                }
+                if (done) ok++ else miss++
+            } catch (e: Exception) { miss++ }
+        }
+        return "Terminé : $ok titre(s) en cours de téléchargement" + (if (miss > 0) ", $miss introuvable(s) (essaie-les à la main dans l'onglet Titres)" else "") + "."
     }
 
     // ---------- Playlist Spotify ----------
     private class Track(val title: String, val artist: String)
-    private class Alb(val rg: String, val title: String, val artist: String) { var n = 1 }
+    private class Alb(val rg: String, val title: String, val artist: String, val track: String = "") { var n = 1; val titles = ArrayList<String>().also { if (track.isNotEmpty()) it.add(track) } }
 
     private fun playlistId(s: String): String? {
         val m = Regex("playlist[/:]([A-Za-z0-9]{10,30})").find(s.trim()) ?: return null
@@ -392,7 +428,7 @@ object Music {
         var r: Resp? = null
         for (k in 0 until 5) {
             r = Net.call("GET", "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=6&query=" + Net.enc(q), timeout = 20000,
-                headers = mapOf("User-Agent" to "MonPC/3.80 (https://github.com/Nagarack/wol)"))
+                headers = mapOf("User-Agent" to "MonPC/3.81 (https://github.com/Nagarack/wol)"))
             if (r.ok) break
             Thread.sleep(3000L + k * 2000L)   // 503 = trop de requêtes : on patiente puis on réessaie
         }
@@ -426,7 +462,7 @@ object Music {
                 else if (ac != null && an.isNotEmpty() && !nn.contains(an) && !an.contains(nn.trim())) rank += 3
                 val key = rank
                 val date = rel.str("date").ifEmpty { "9999" }
-                if (key < bestKey || (key == bestKey && date < bestDate)) { bestKey = key; bestDate = date; best = Alb(rg.str("id"), rg.str("title"), t.artist) }
+                if (key < bestKey || (key == bestKey && date < bestDate)) { bestKey = key; bestDate = date; best = Alb(rg.str("id"), rg.str("title"), t.artist, title) }
             }
         }
         return best
@@ -473,15 +509,30 @@ object Music {
             }
         }
 
-        fun confirm(albums: List<Alb>, tracks: Int, missed: Int) {
+        fun confirm(albums: List<Alb>, tracks: Int, missedList: List<Track>) {
+            val missed = missedList.size
             list.removeAllViews()
             info.text = "$tracks titres → " + albums.size + " album(s)" + (if (missed > 0) " ($missed titre(s) sans album trouvé)" else "") +
-                ". Lidarr télécharge des albums entiers, pas des titres seuls."
+                ". Choisis : les albums entiers (Lidarr) ou seulement les titres de la playlist (un fichier par titre, plus lent)."
             for (al in albums.take(60)) list.addView(a.tv("• " + al.artist + " — " + al.title + (if (al.n > 1) "  (" + al.n + " titres)" else ""), 13f, Pal.FG))
             if (albums.size > 60) list.addView(a.tv("… et " + (albums.size - 60) + " autre(s)", 13f, Pal.MUTED))
             if (albums.isNotEmpty()) list.addView(a.btn(if (albums.size == 1) "Télécharger cet album" else "Télécharger les " + albums.size + " albums", Pal.GREEN) {
                 a.dialogBuilder().setMessage("Envoyer " + albums.size + " album(s) à Lidarr ? Cela peut représenter plusieurs Go.")
                     .setPositiveButton("Envoyer") { _, _ -> busy = true; addAll(albums) }.setNegativeButton("Annuler", null).show()
+            })
+            val items = ArrayList<Triple<String, String, String>>()
+            for (al in albums) for (t in al.titles) items.add(Triple(al.artist, al.title, t))
+            for (t in missedList) items.add(Triple(t.artist, "", t.title))
+            if (items.isNotEmpty()) list.addView(a.btn2("Seulement les " + items.size + " titres de la playlist", Pal.FG, 48) {
+                a.dialogBuilder().setMessage("Chercher chaque titre et ne télécharger que son fichier ? Compte environ une à deux minutes par titre ; garde l'appli ouverte.")
+                    .setPositiveButton("Lancer") { _, _ ->
+                        busy = true
+                        list.removeAllViews()
+                        thread {
+                            val m = try { oneByOne(st, items, { x -> ui { info.text = x } }, { cancel }) } catch (e: Exception) { "Erreur : " + (e.message ?: "inconnue") }
+                            ui { info.text = m; busy = false }
+                        }
+                    }.setNegativeButton("Annuler", null).show()
             })
             busy = false
         }
@@ -498,7 +549,7 @@ object Music {
                     if (tr.isEmpty()) throw Exception("La playlist est vide ou illisible.")
                     val albums = LinkedHashMap<String, Alb>()
                     val seen = HashSet<String>()
-                    var missed = 0; var n = 0
+                    val missedList = ArrayList<Track>(); var n = 0
                     val note = if (tr.size >= 100) " (Spotify ne montre que les 100 premiers titres)" else ""
                     for (t in tr) {
                         if (cancel) return@thread
@@ -508,10 +559,10 @@ object Music {
                         val cur = n
                         ui { info.text = "Recherche des albums… $cur / " + tr.size + note }
                         val al = try { mbAlbum(t) } catch (e: Exception) { null }
-                        if (al == null) missed++ else { val ex = albums[al.rg]; if (ex != null) ex.n++ else albums[al.rg] = al }
+                        if (al == null) missedList.add(t) else { val ex = albums[al.rg]; if (ex != null) { ex.n++; ex.titles.addAll(al.titles) } else albums[al.rg] = al }
                         Thread.sleep(1100)   // MusicBrainz : une requête par seconde au maximum
                     }
-                    ui { confirm(albums.values.toList(), tr.size, missed); if (note.isNotEmpty()) info.text = info.text.toString() + note }
+                    ui { confirm(albums.values.toList(), tr.size, missedList); if (note.isNotEmpty()) info.text = info.text.toString() + note }
                 } catch (e: Exception) { ui { info.text = "Erreur : " + (e.message ?: "inconnue"); busy = false } }
             }
         }
