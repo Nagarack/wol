@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 44
+$agentVersion = 45
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -495,6 +495,22 @@ while ($l.IsListening) {
         }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/music/status") {
             if (Test-Path $mstatus) { $text = Get-Content $mstatus -Raw } else { $text = '{"state":"idle"}' }
+        }
+        elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/music/debug") {
+            $o = @{ override = ""; qbit = @(); lidarr = @() }
+            try {
+                $dir = Get-ComposeDir
+                $ovf = Join-Path $dir "docker-compose.override.yml"
+                if (Test-Path $ovf) { $o.override = (Get-Content $ovf -Raw) }
+                foreach ($nm in @("qbit", "lidarr")) {
+                    $cn = @(& $docker ps -a --format "{{.Names}}") | Where-Object { $_ -match $nm } | Select-Object -First 1
+                    if ($cn) {
+                        $ii = (& $docker inspect $cn | ConvertFrom-Json)[0]
+                        $o[$(if ($nm -eq "qbit") { "qbit" } else { "lidarr" })] = @($ii.Mounts | ForEach-Object { [string]$_.Type + " | " + [string]$_.Source + " -> " + [string]$_.Destination })
+                    }
+                }
+            } catch { $o.error = $_.Exception.Message }
+            $text = ($o | ConvertTo-Json -Compress -Depth 4)
         }
         elseif ($c.Request.HttpMethod -eq "GET" -and $path -eq "/docker/stack") {
             $eng = "hung"; $tot = 0; $run = 0; $down = @()
