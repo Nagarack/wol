@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 45
+$agentVersion = 46
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -230,9 +230,13 @@ $musicJob = {
         if ((Test-Path $ov) -and -not ((Get-Content $ov -Raw) -match "WOL-MUSIC")) { M "error" "Un fichier docker-compose.override.yml existe deja : rien n'a ete modifie"; return }
         M "running" "Recherche du dossier de telechargement"
         $dl = "D:/Downloads/Torrents"; $dlt = "/downloads"; $qsvc = ""
-        $qn = @(& $docker ps -a --format "{{.Names}}") | Where-Object { $_ -match "qbit" } | Select-Object -First 1
-        if ($qn) {
-            $i = (& $docker inspect $qn | ConvertFrom-Json)[0]
+        $i = $null
+        foreach ($cn in @(& $docker ps -a --format "{{.Names}}")) {
+            if ($cn -match "init") { continue }
+            $ci = (& $docker inspect $cn | ConvertFrom-Json)[0]
+            if ([string]$ci.Config.Image -match "qbittorrent") { $i = $ci; break }
+        }
+        if ($i) {
             $qsvc = [string]$i.Config.Labels.'com.docker.compose.service'
             $cands = @($i.Mounts | Where-Object { $_.Type -eq "bind" -and $_.Destination -ne "/config" })
             $pick = $cands | Where-Object { $_.Destination -match 'torrent|download' } | Select-Object -First 1
@@ -299,7 +303,7 @@ services:
         $targets = @("navidrome", "lidarr"); if ($qsvc) { $targets += $qsvc }
         $o = (& $docker compose up -d @targets 2>&1 | Out-String)
         $names = @(& $docker ps --format "{{.Names}}")
-        if (($names -contains "navidrome") -and ($names -contains "lidarr")) { M "done" ("Navidrome (4533) et Lidarr (8686) sont lances" + $(if ($qsvc) { " ; qBittorrent voit D:\Musique" } else { "" })) }
+        if (($names -contains "navidrome") -and ($names -contains "lidarr")) { M "done" ("Navidrome (4533) et Lidarr (8686) sont lances" + $(if ($qsvc) { " ; qBittorrent voit D:\Musique ; telechargements : " + $dl + " -> " + $dlt } else { "" })) }
         else { M "error" ("Demarrage incomplet : " + $o.Trim().Substring(0, [Math]::Min(200, $o.Trim().Length))) }
     } catch { M "error" $_.Exception.Message }
 }

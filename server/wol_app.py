@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 45
+VERSION = 46
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1751,7 +1751,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 with urllib.request.urlopen(f"http://{PC_IP}:{AGENT_PORT}/music/status", timeout=10) as r:
                     return self._json(200, json.loads(r.read()))
             except urllib.error.HTTPError as e:
-                return self._json(200, {"state": "error", "msg": "Mets à jour l'agent du PC (v45) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                return self._json(200, {"state": "error", "msg": "Mets à jour l'agent du PC (v46) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
             except Exception:
                 return self._json(200, {"state": "error", "msg": "PC injoignable"})
         if self.path == "/torrents/status":
@@ -2044,7 +2044,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 try:
                     res = json.loads(urllib.request.urlopen(req, timeout=20).read())
                 except urllib.error.HTTPError as e:
-                    return self._json(200, {"ok": False, "message": "Mets à jour l'agent du PC (v45) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
+                    return self._json(200, {"ok": False, "message": "Mets à jour l'agent du PC (v46) : Réglages → Serveur" if e.code == 404 else f"Erreur du PC ({e.code})"})
                 except Exception:
                     return self._json(200, {"ok": False, "message": "PC injoignable"})
                 msgs = {"started": "Installation lancée", "busy": "Une opération Docker est déjà en cours", "nodir": "Dossier docker compose introuvable"}
