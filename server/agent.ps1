@@ -1,7 +1,7 @@
 # WOL_AGENT
 # Agent : extinction + Chroniques (lancer / arreter / etat). Lance au demarrage, en SYSTEM.
 $cfg    = Get-Content "C:\wol\config.json" -Raw | ConvertFrom-Json
-$agentVersion = 43
+$agentVersion = 44
 
 # --- Script d'auto-login au démarrage : l'agent le tient à jour (journal dans C:\wol\boot.log) ---
 $bootScript = @'
@@ -234,12 +234,14 @@ $musicJob = {
         if ($qn) {
             $i = (& $docker inspect $qn | ConvertFrom-Json)[0]
             $qsvc = [string]$i.Config.Labels.'com.docker.compose.service'
-            foreach ($mt in @($i.Mounts)) {
-                if ($mt.Type -eq "bind" -and $mt.Destination -ne "/config") {
-                    $src = [string]$mt.Source
-                    if ($src -match '^/(?:run/desktop/mnt/host|host_mnt|mnt)/([a-zA-Z])/(.*)$') { $src = $Matches[1].ToUpper() + ":/" + $Matches[2] }
-                    $dl = $src; $dlt = [string]$mt.Destination; break
-                }
+            $cands = @($i.Mounts | Where-Object { $_.Type -eq "bind" -and $_.Destination -ne "/config" })
+            $pick = $cands | Where-Object { $_.Destination -match 'torrent|download' } | Select-Object -First 1
+            if (-not $pick) { $pick = $cands | Where-Object { $_.Source -match 'torrent|download' } | Select-Object -First 1 }
+            if (-not $pick) { $pick = $cands | Select-Object -First 1 }
+            if ($pick) {
+                $src = [string]$pick.Source
+                if ($src -match '^/(?:run/desktop/mnt/host|host_mnt|mnt)/([a-zA-Z])/(.*)$') { $src = $Matches[1].ToUpper() + ":/" + $Matches[2] }
+                $dl = $src; $dlt = [string]$pick.Destination
             }
         }
         $yml = @"
