@@ -146,7 +146,7 @@ class SettingsTab(private val a: Activity, private val st: Settings) {
         add("Adresse MAC de la télé (facultative, pour la rallumer)", "kTvMac", InputType.TYPE_CLASS_TEXT)
 
         heading("Services")
-        grp("Clés API", listOf("kProwlarr", "kRadarr", "kSonarr", "kTmdb", "kJellyfin", "kBazarr", "kLidarr"))
+        grp("Clés API", listOf("kProwlarr", "kRadarr", "kSonarr", "kTmdb", "kJellyfin", "kBazarr", "kLidarr", "kSpotifyId"))
         add("Prowlarr", "kProwlarr", pw)
         add("Radarr", "kRadarr", pw)
         add("Sonarr", "kSonarr", pw)
@@ -154,6 +154,8 @@ class SettingsTab(private val a: Activity, private val st: Settings) {
         add("TMDb (facultative, pour Découvrir)", "kTmdb", pw)
         add("Bazarr (facultative, sous-titres automatiques)", "kBazarr", pw)
         add("Lidarr (facultative, musique ; Settings, General, API Key)", "kLidarr", pw)
+        note("Spotify (facultatif) : sur developer.spotify.com/dashboard, crée une application (API : Web API) avec l'adresse de redirection monpc://spotify, puis copie ici son Client ID. Ensuite, Média, Outils, Playlist Spotify, « Lier mon compte Spotify ».")
+        add("Spotify : Client ID", "kSpotifyId", pw)
         grp("qBittorrent", listOf("kQbUser", "kQbPass"))
         add("Port (8080 par défaut)", "pQb", num)
         add("Utilisateur", "kQbUser", InputType.TYPE_CLASS_TEXT)

@@ -231,7 +231,11 @@ class MainActivity : Activity() {
     private fun handleIntent(i: Intent?) {
         when (i?.action) {
             "com.example.wolremote.BUDGET" -> { show(4); listTab.openBudget() }
-            Intent.ACTION_SEND, Intent.ACTION_VIEW -> {
+            Intent.ACTION_VIEW -> if (i.data?.scheme == "monpc") Spotify.onCallback(this, st, i.data!!) else {
+                val uri = i.data
+                if (uri != null) { show(4); listTab.openBudget(); listTab.importUri(uri) }
+            }
+            Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
                 val uri: android.net.Uri? = if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM) else i.data
                 if (uri != null) { show(4); listTab.openBudget(); listTab.importUri(uri) }

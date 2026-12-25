@@ -566,10 +566,14 @@ object Music {
     @Volatile var autoRunning = false
     @Volatile var autoText = ""
 
+    private fun sourceTracks(st: Settings, url: String): List<Track> =
+        if (url.startsWith("sp:")) Spotify.tracks(st, url.removePrefix("sp:")).map { Track(it.first, it.second) }
+        else spotifyTracks(playlistId(url) ?: throw Exception("Lien Spotify non reconnu."))
+
     fun runPlaylist(st: Settings, url: String, titlesOnly: Boolean, say: (String) -> Unit): String {
-        val id = playlistId(url) ?: return "Lien Spotify non reconnu."
         autoStop = false
-        val tr = spotifyTracks(id)
+        say("Lecture de la playlist…")
+        val tr = try { sourceTracks(st, url) } catch (e: Exception) { return "Erreur : " + (e.message ?: "inconnue") }
         if (tr.isEmpty()) return "La playlist est vide ou illisible (est-elle publique ?)."
         say("Recherche des albums… 0 / " + tr.size)
         val (albums, missedList) = resolveAll(tr, say) { autoStop }
@@ -595,12 +599,44 @@ object Music {
     }
 
     fun startAuto(a: Activity, st: Settings, url: String, titlesOnly: Boolean): Boolean {
-        if (playlistId(url) == null) { Toast.makeText(a, "Ce lien ne ressemble pas à une playlist Spotify.", Toast.LENGTH_LONG).show(); return false }
+        if (!url.startsWith("sp:") && playlistId(url) == null) { Toast.makeText(a, "Ce lien ne ressemble pas à une playlist Spotify.", Toast.LENGTH_LONG).show(); return false }
         if (autoRunning) { Toast.makeText(a, "Une playlist est déjà en cours de traitement.", Toast.LENGTH_LONG).show(); return false }
         val i = android.content.Intent(a, MusicService::class.java).putExtra("url", url).putExtra("titles", titlesOnly)
         if (android.os.Build.VERSION.SDK_INT >= 26) a.startForegroundService(i) else a.startService(i)
         Toast.makeText(a, "C'est lancé : tout se déroule en arrière-plan (notification en haut).", Toast.LENGTH_LONG).show()
         return true
+    }
+
+    // Compte Spotify lié : choisir une de mes playlists (ou les titres likés).
+    fun spotifyAccount(a: Activity, st: Settings) {
+        val body = LinearLayout(a); body.orientation = LinearLayout.VERTICAL
+        val info = a.tv("", 13f, Pal.MUTED); info.setPadding(0, a.dp(8), 0, 0)
+        val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
+        val d = a.bigDialog("Mes playlists Spotify", body)
+        fun launch(id: String, name: String) {
+            a.dialogBuilder().setTitle(name).setMessage("Que veux-tu télécharger ?")
+                .setPositiveButton("Seulement les titres") { _, _ -> if (startAuto(a, st, "sp:$id", true)) d.dismiss() }
+                .setNeutralButton("Albums entiers") { _, _ -> if (startAuto(a, st, "sp:$id", false)) d.dismiss() }
+                .setNegativeButton("Annuler", null).show()
+        }
+        body.addView(info); body.addView(list)
+        if (!Spotify.linked(st)) {
+            info.text = "Compte non lié. Appuie sur « Lier mon compte Spotify » : Spotify s'ouvre, tu acceptes, et tu reviens ici."
+            body.addView(a.btn("Lier mon compte Spotify", Pal.GREEN) { d.dismiss(); Spotify.login(a, st) })
+            return
+        }
+        info.text = "Lecture de tes playlists…"
+        thread {
+            try {
+                val pls = Spotify.playlists(st)
+                a.runOnUiThread {
+                    info.text = pls.size.toString() + " playlist(s). Touche-en une pour la télécharger."
+                    list.addView(a.rowItem("Titres likés", "Tous les titres que tu as aimés") { launch("liked", "Titres likés") })
+                    for (p in pls) list.addView(a.rowItem(p.name, if (p.count > 0) p.count.toString() + " titres" else "") { launch(p.id, p.name) })
+                    list.addView(a.btn2("Délier mon compte", Pal.RED, 46) { Spotify.unlink(st); d.dismiss() })
+                }
+            } catch (e: Exception) { a.runOnUiThread { info.text = "Erreur : " + (e.message ?: "inconnue"); body.addView(a.btn("Relier mon compte", Pal.GREEN) { d.dismiss(); Spotify.login(a, st) }) } }
+        }
     }
 
     fun playlist(a: Activity, st: Settings) {
@@ -691,6 +727,7 @@ object Music {
         }
 
         body.addView(a.tv("Colle le lien d'une playlist Spotify publique. Le mode automatique fait tout seul, en arrière-plan : lecture de la playlist, recherche de chaque titre, téléchargement.", 13f, Pal.MUTED))
+        body.addView(a.btn2(if (Spotify.linked(st)) "Mes playlists Spotify (compte lié)" else "Lier mon compte Spotify (playlists privées)", Pal.FG, 46) { d0?.dismiss(); spotifyAccount(a, st) })
         body.addView(url)
         body.addView(a.btn("Tout automatique : seulement les titres", Pal.GREEN) { if (startAuto(a, st, url.text.toString(), true)) d0?.dismiss() })
         body.addView(a.btn2("Tout automatique : albums entiers", Pal.FG, 46) { if (startAuto(a, st, url.text.toString(), false)) d0?.dismiss() })
