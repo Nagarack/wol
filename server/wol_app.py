@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # WOL_SERVER : ce fichier ne contient AUCUN secret. PIN, secret, MAC, IP... sont dans ~/wol_config.json
-VERSION = 46
+VERSION = 47
 UPDATE_BASE = "https://raw.githubusercontent.com/Nagarack/wol/main/server/"
 CONFIG_FILE = os.path.expanduser("~/wol_config.json")
 # ================= CONFIG (valeurs par défaut, surchargées par ~/wol_config.json) =================
@@ -1657,6 +1657,10 @@ def alc_report():
     return {"profile": prof, "drinks": drinks, "now": int(time.time() * 1000)}
 
 
+RELAY_PORTS = {7878, 8989, 9696, 8081, 8096, 5055, 6767, 8686, 4533}   # services du PC joignables par le relais
+_relay_fail = []
+
+
 class WebHandler(BaseHTTPRequestHandler):
     # Connexion gardée ouverte entre deux touches (le téléphone évite la poignée de main à chaque appui)
     protocol_version = "HTTP/1.1"
@@ -1683,7 +1687,63 @@ class WebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # Relais vers les services du PC : /r/<PIN>/<port>/<chemin>. Sert quand le téléphone, en 5G, ne peut pas joindre le PC directement.
+    def _relay(self):
+        import http.client, hmac
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(n) if n else None
+        now = time.time()
+        _relay_fail[:] = [t for t in _relay_fail if now - t < 60]
+        parts = self.path[3:].split("/", 2)
+        pin = urllib.parse.unquote(parts[0]) if parts else ""
+        if len(_relay_fail) >= 10:
+            return self._json(429, {"message": "Trop d'essais", "relay": 1})
+        if PIN and not hmac.compare_digest(pin.encode(), PIN.encode()):
+            _relay_fail.append(now)
+            return self._json(403, {"message": "Code PIN incorrect", "relay": 1})
+        if len(parts) >= 2 and parts[1] == "ping":
+            return self._json(200, {"relay": 1})
+        if len(parts) < 2 or not parts[1].isdigit() or int(parts[1]) not in RELAY_PORTS:
+            return self._json(403, {"message": "Port non autorisé", "relay": 1})
+        rest = "/" + (parts[2] if len(parts) > 2 else "")
+        keep = ("content-type", "x-api-key", "authorization", "cookie", "range", "accept", "user-agent",
+                "x-emby-authorization", "x-mediabrowser-token", "if-none-match", "if-modified-since")
+        h = {k: v for k, v in self.headers.items() if k.lower() in keep}
+        try:
+            c = http.client.HTTPConnection(PC_IP, int(parts[1]), timeout=60)
+            c.request(self.command, rest, body=body, headers=h)
+            r = c.getresponse()
+        except Exception:
+            return self._json(502, {"message": "PC injoignable", "relay": 1})
+        self.send_response(r.status)
+        ok = ("content-type", "content-length", "content-range", "accept-ranges", "set-cookie", "etag",
+              "last-modified", "cache-control", "location", "content-disposition")
+        for k, v in r.getheaders():
+            if k.lower() in ok:
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD" and r.status not in (204, 304):
+            try:
+                while True:
+                    b = r.read(65536)
+                    if not b:
+                        break
+                    self.wfile.write(b)
+            except Exception:
+                self.close_connection = True
+        c.close()
+
+    def do_PUT(self):
+        if self.path.startswith("/r/"):
+            return self._relay()
+        self._json(404, {"message": "inconnu"})
+
+    do_DELETE = do_PUT
+    do_HEAD = do_PUT
+
     def do_GET(self):
+        if self.path.startswith("/r/"):
+            return self._relay()
         if self.path == "/status":
             return self._json(200, {"online": is_online()})
         if self.path == "/power":
@@ -1782,6 +1842,8 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global last_wake, vacation, sleep_plan
+        if self.path.startswith("/r/"):
+            return self._relay()
         length = int(self.headers.get("Content-Length", 0))
         try:
             data = json.loads(self.rfile.read(length) or b"{}")

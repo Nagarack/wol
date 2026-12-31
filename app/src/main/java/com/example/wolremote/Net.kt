@@ -100,7 +100,21 @@ class Settings(ctx: Context) {
     fun networkChanged() { active = ""; lastTry = 0L }
 
     // Adresse du PC : celle qui a répondu en dernier ; sinon on teste vite le réseau local puis Tailscale (hors fil principal).
+    // Relais par la tablette (PC hors de portée directe, par exemple en 5G sans Tailscale sur le PC)
+    private fun relayBase(port: Int) = tablet() + "/r/" + Net.enc(pin()) + "/" + port
+
+    private fun relayUp(): Boolean = try {
+        val r = Net.call("GET", tablet() + "/r/" + Net.enc(pin()) + "/ping", timeout = 4000)
+        r.ok && r.body.contains("relay")
+    } catch (e: Exception) { false }
+
+    private fun relayPort(port: Int): Boolean = try {
+        val r = Net.call("GET", relayBase(port) + "/", timeout = 5000)
+        r.code != 502 && r.code != 403 && r.code != 429
+    } catch (e: Exception) { false }
+
     fun base(port: Int): String {
+        if (active == "@relay") return relayBase(port)
         if (active.isEmpty() && android.os.Looper.myLooper() != android.os.Looper.getMainLooper() && System.currentTimeMillis() - lastTry > 8000) {
             lastTry = System.currentTimeMillis()
             for (h in hosts()) {
@@ -110,7 +124,9 @@ class Settings(ctx: Context) {
                     s.close(); active = h; break
                 } catch (e: Exception) { }
             }
+            if (active.isEmpty() && relayUp()) active = "@relay"
         }
+        if (active == "@relay") return relayBase(port)
         val h = if (active.isNotEmpty()) active else (hosts().firstOrNull() ?: "localhost")
         return "http://$h:$port"
     }
@@ -120,6 +136,7 @@ class Settings(ctx: Context) {
         for (h in hosts()) {
             if (Net.pingHost(h, 9696)) { active = h; return true }
         }
+        if (relayUp() && relayPort(9696)) { active = "@relay"; return true }
         return false
     }
 
