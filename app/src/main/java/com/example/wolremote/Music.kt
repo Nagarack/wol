@@ -567,11 +567,26 @@ object Music {
     @Volatile var autoText = ""
 
     private fun sourceTracks(st: Settings, url: String): List<Track> =
-        if (url.startsWith("sp:")) Spotify.tracks(st, url.removePrefix("sp:")).map { Track(it.first, it.second) }
+        if (url.startsWith("sp:")) Spotify.tracks(st, url.removePrefix("sp:").substringBefore("|")).map { Track(it.first, it.second) }
         else spotifyTracks(playlistId(url) ?: throw Exception("Lien Spotify non reconnu."))
 
-    fun runPlaylist(st: Settings, url: String, titlesOnly: Boolean, say: (String) -> Unit): String {
+    // Plusieurs playlists à la suite (une par ligne) : chacune est traitée en entier, puis la suivante.
+    fun runPlaylist(st: Settings, urls: String, titlesOnly: Boolean, say: (String) -> Unit): String {
         autoStop = false
+        val list = urls.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (list.size <= 1) return runOne(st, list.firstOrNull() ?: "", titlesOnly, say)
+        val out = ArrayList<String>()
+        for ((i, u) in list.withIndex()) {
+            if (autoStop) { out.add("Arrêté avant les " + (list.size - i) + " dernière(s)."); break }
+            val name = if (u.startsWith("sp:") && u.contains("|")) u.substringAfter("|") else "Playlist " + (i + 1)
+            val pre = "(" + (i + 1) + "/" + list.size + ") " + name + " : "
+            val r = try { runOne(st, u, titlesOnly) { x -> say(pre + x) } } catch (e: Exception) { "Erreur : " + (e.message ?: "inconnue") }
+            out.add(name + " : " + r.removePrefix("Terminé : "))
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun runOne(st: Settings, url: String, titlesOnly: Boolean, say: (String) -> Unit): String {
         say("Lecture de la playlist…")
         val tr = try { sourceTracks(st, url) } catch (e: Exception) { return "Erreur : " + (e.message ?: "inconnue") }
         if (tr.isEmpty()) return "La playlist est vide ou illisible (est-elle publique ?)."
@@ -599,11 +614,12 @@ object Music {
     }
 
     fun startAuto(a: Activity, st: Settings, url: String, titlesOnly: Boolean): Boolean {
-        if (!url.startsWith("sp:") && playlistId(url) == null) { Toast.makeText(a, "Ce lien ne ressemble pas à une playlist Spotify.", Toast.LENGTH_LONG).show(); return false }
+        val lines = url.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty() || lines.any { !it.startsWith("sp:") && playlistId(it) == null }) { Toast.makeText(a, "Chaque ligne doit être un lien de playlist Spotify.", Toast.LENGTH_LONG).show(); return false }
         if (autoRunning) { Toast.makeText(a, "Une playlist est déjà en cours de traitement.", Toast.LENGTH_LONG).show(); return false }
         val i = android.content.Intent(a, MusicService::class.java).putExtra("url", url).putExtra("titles", titlesOnly)
         if (android.os.Build.VERSION.SDK_INT >= 26) a.startForegroundService(i) else a.startService(i)
-        Toast.makeText(a, "C'est lancé : tout se déroule en arrière-plan (notification en haut).", Toast.LENGTH_LONG).show()
+        Toast.makeText(a, (if (lines.size > 1) lines.size.toString() + " playlists lancées, l'une après l'autre. " else "C'est lancé : ") + "tout se déroule en arrière-plan (notification en haut).", Toast.LENGTH_LONG).show()
         return true
     }
 
@@ -613,12 +629,6 @@ object Music {
         val info = a.tv("", 13f, Pal.MUTED); info.setPadding(0, a.dp(8), 0, 0)
         val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
         val d = a.bigDialog("Mes playlists Spotify", body)
-        fun launch(id: String, name: String) {
-            a.dialogBuilder().setTitle(name).setMessage("Que veux-tu télécharger ?")
-                .setPositiveButton("Seulement les titres") { _, _ -> if (startAuto(a, st, "sp:$id", true)) d.dismiss() }
-                .setNeutralButton("Albums entiers") { _, _ -> if (startAuto(a, st, "sp:$id", false)) d.dismiss() }
-                .setNegativeButton("Annuler", null).show()
-        }
         body.addView(info); body.addView(list)
         if (!Spotify.linked(st)) {
             info.text = "Compte non lié. Appuie sur « Lier mon compte Spotify » : Spotify s'ouvre, tu acceptes, et tu reviens ici."
@@ -628,11 +638,23 @@ object Music {
         info.text = "Lecture de tes playlists…"
         thread {
             try {
-                val pls = Spotify.playlists(st)
+                val pls = ArrayList<Spotify.Pl>()
+                pls.add(Spotify.Pl("liked", "Titres likés", 0)); pls.addAll(Spotify.playlists(st))
                 a.runOnUiThread {
-                    info.text = pls.size.toString() + " playlist(s). Touche-en une pour la télécharger."
-                    list.addView(a.rowItem("Titres likés", "Tous les titres que tu as aimés") { launch("liked", "Titres likés") })
-                    for (p in pls) list.addView(a.rowItem(p.name, if (p.count > 0) p.count.toString() + " titres" else "") { launch(p.id, p.name) })
+                    info.text = "Coche une ou plusieurs playlists : elles seront téléchargées l'une après l'autre, en arrière-plan."
+                    val boxes = ArrayList<Pair<android.widget.CheckBox, Spotify.Pl>>()
+                    for (p in pls) {
+                        val cb = android.widget.CheckBox(a); cb.text = p.name + (if (p.count > 0) "  (" + p.count + ")" else "")
+                        cb.textSize = 15f; cb.setTextColor(Pal.FG)
+                        boxes.add(Pair(cb, p)); list.addView(cb)
+                    }
+                    fun chosen(): String = boxes.filter { it.first.isChecked }.joinToString("\n") { "sp:" + it.second.id + "|" + it.second.name }
+                    list.addView(a.btn("Seulement les titres des playlists cochées", Pal.GREEN) {
+                        val c = chosen(); if (c.isEmpty()) Toast.makeText(a, "Coche au moins une playlist.", Toast.LENGTH_SHORT).show() else if (startAuto(a, st, c, true)) d.dismiss()
+                    })
+                    list.addView(a.btn2("Albums entiers des playlists cochées", Pal.FG, 46) {
+                        val c = chosen(); if (c.isEmpty()) Toast.makeText(a, "Coche au moins une playlist.", Toast.LENGTH_SHORT).show() else if (startAuto(a, st, c, false)) d.dismiss()
+                    })
                     list.addView(a.btn2("Délier mon compte", Pal.RED, 46) { Spotify.unlink(st); d.dismiss() })
                 }
             } catch (e: Exception) { a.runOnUiThread { info.text = "Erreur : " + (e.message ?: "inconnue"); body.addView(a.btn("Relier mon compte", Pal.GREEN) { d.dismiss(); Spotify.login(a, st) }) } }
@@ -642,8 +664,8 @@ object Music {
     fun playlist(a: Activity, st: Settings) {
         if (!ready(a, st)) return
         val body = LinearLayout(a); body.orientation = LinearLayout.VERTICAL
-        val url = a.field("Lien de la playlist Spotify", "")
-        url.setSingleLine(true)
+        val url = a.field("Lien(s) de playlist Spotify (un par ligne)", "")
+        url.setSingleLine(false); url.minLines = 2; url.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_VARIATION_URI
         val info = a.tv("", 13f, Pal.MUTED); info.setPadding(0, a.dp(8), 0, 0)
         val list = LinearLayout(a); list.orientation = LinearLayout.VERTICAL
         var cancel = false
@@ -710,7 +732,7 @@ object Music {
 
         fun analyse() {
             if (busy) return
-            val id = playlistId(url.text.toString())
+            val id = playlistId(url.text.toString().trim().lines().firstOrNull().orEmpty())
             if (id == null) { info.text = "Ce lien ne ressemble pas à une playlist Spotify (open.spotify.com/playlist/…)."; return }
             a.hideKeyboard()
             busy = true; list.removeAllViews(); info.text = "Lecture de la playlist…"
@@ -726,7 +748,7 @@ object Music {
             }
         }
 
-        body.addView(a.tv("Colle le lien d'une playlist Spotify publique. Le mode automatique fait tout seul, en arrière-plan : lecture de la playlist, recherche de chaque titre, téléchargement.", 13f, Pal.MUTED))
+        body.addView(a.tv("Colle un ou plusieurs liens de playlists Spotify publiques (un par ligne) : elles sont traitées l'une après l'autre. Le mode automatique fait tout seul, en arrière-plan : lecture de la playlist, recherche de chaque titre, téléchargement.", 13f, Pal.MUTED))
         body.addView(a.btn2(if (Spotify.linked(st)) "Mes playlists Spotify (compte lié)" else "Lier mon compte Spotify (playlists privées)", Pal.FG, 46) { d0?.dismiss(); spotifyAccount(a, st) })
         body.addView(url)
         body.addView(a.btn("Tout automatique : seulement les titres", Pal.GREEN) { if (startAuto(a, st, url.text.toString(), true)) d0?.dismiss() })
