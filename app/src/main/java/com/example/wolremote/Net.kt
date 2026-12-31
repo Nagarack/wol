@@ -94,7 +94,23 @@ class Settings(ctx: Context) {
     fun hosts(): List<String> =
         listOf(clean(get("host")), clean(get("host2"))).filter { it.isNotEmpty() }.distinct()
 
+    private var lastTry = 0L
+
+    // Après un changement de réseau (Wi-Fi vers 5G, Tailscale), l'ancienne adresse retenue ne vaut plus rien.
+    fun networkChanged() { active = ""; lastTry = 0L }
+
+    // Adresse du PC : celle qui a répondu en dernier ; sinon on teste vite le réseau local puis Tailscale (hors fil principal).
     fun base(port: Int): String {
+        if (active.isEmpty() && android.os.Looper.myLooper() != android.os.Looper.getMainLooper() && System.currentTimeMillis() - lastTry > 8000) {
+            lastTry = System.currentTimeMillis()
+            for (h in hosts()) {
+                try {
+                    val s = java.net.Socket()
+                    s.connect(java.net.InetSocketAddress(h, 9696), 1500)
+                    s.close(); active = h; break
+                } catch (e: Exception) { }
+            }
+        }
         val h = if (active.isNotEmpty()) active else (hosts().firstOrNull() ?: "localhost")
         return "http://$h:$port"
     }

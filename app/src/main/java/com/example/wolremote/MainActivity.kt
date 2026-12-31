@@ -85,6 +85,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         st = Settings(this)
+        try {
+            getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { st.networkChanged() }
+                override fun onLost(network: android.net.Network) { st.networkChanged() }
+            })
+        } catch (e: Exception) { }
         window.statusBarColor = Pal.BG
         window.navigationBarColor = Pal.CARD
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
